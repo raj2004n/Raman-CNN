@@ -14,7 +14,7 @@ from dataclasses import asdict, replace
 
 import pytest
 
-from src.config import TrainConfig
+from src.config import CnnConfig, TrainConfig
 from src.cnn import runs, tracking
 
 
@@ -46,6 +46,7 @@ class _FakeMlflow:
         self.tags = []
         self.metrics = []
         self.artifacts = []
+        self.dicts = []
 
     def set_tracking_uri(self, uri):
         self.uri = uri
@@ -71,6 +72,9 @@ class _FakeMlflow:
 
     def log_artifact(self, path):
         self.artifacts.append(path)
+
+    def log_dict(self, dictionary, artifact_file):
+        self.dicts.append((artifact_file, dict(dictionary)))
 
 
 @pytest.fixture
@@ -134,11 +138,61 @@ def test_a_tracked_run_logs_the_config_as_params(fake_mlflow):
         assert tracked.run_id == "mlflow-run-1"
 
     assert fake_mlflow.started == "run_a", "the run directory's name names the tracked run"
-    assert fake_mlflow.params == {key: str(value) for key, value in asdict(cfg).items()}
+    # the nested architecture is left out here: its settings are logged as their own fields,
+    # which is what the test below is about
+    assert fake_mlflow.params == {
+        key: str(value)
+        for key, value in asdict(cfg).items()
+        if not isinstance(value, dict)
+    }
     assert fake_mlflow.tags == [{"run_directory": "run_a"}]
     assert fake_mlflow.experiment == tracking.EXPERIMENT_NAME
     assert fake_mlflow.uri == tracking.tracking_uri()
     assert fake_mlflow.ended == 1
+
+
+def test_the_architecture_is_logged_beside_the_training_settings(fake_mlflow):
+    """Two runs over the same data are told apart by the network built, not by the run name."""
+    cfg = replace(TrainConfig(), name="run_a")
+    arch = replace(CnnConfig(), dense_units=256)
+
+    with tracking.run(cfg, "run_a", arch=arch):
+        pass
+
+    assert fake_mlflow.params == {
+        **{key: str(value) for key, value in asdict(cfg).items() if not isinstance(value, dict)},
+        **{key: str(value) for key, value in asdict(arch).items()},
+    }
+
+
+def test_the_nested_architecture_is_logged_field_by_field(fake_mlflow):
+    """The config holds the architecture, so the same settings must not arrive twice.
+
+    A run's architecture is logged from the object the model was built from. Writing the
+    nested config out as well would put the same settings in a second time, as one
+    stringified blob that no search reads.
+    """
+    cfg = replace(TrainConfig(), name="run_a", architecture=replace(CnnConfig(), negative_slope=0.3))
+
+    with tracking.run(cfg, "run_a", arch=cfg.architecture):
+        pass
+
+    assert fake_mlflow.params["negative_slope"] == "0.3"
+    assert "architecture" not in fake_mlflow.params
+
+
+def test_the_settings_and_the_architecture_share_no_parameter_name():
+    """Both go into one param set, so a name they had in common would lose one of the two."""
+    assert not set(asdict(TrainConfig())) & set(asdict(CnnConfig()))
+
+
+def test_a_run_with_no_architecture_given_logs_its_settings_alone(fake_mlflow):
+    """The architecture is optional, so a caller that has none still gets a tracked run."""
+    with tracking.run(TrainConfig(), "run_a"):
+        pass
+
+    assert "dense_units" not in fake_mlflow.params
+    assert "epochs" in fake_mlflow.params
 
 
 def test_the_history_is_logged_one_epoch_at_a_time(fake_mlflow):
@@ -181,6 +235,32 @@ def test_the_score_and_the_manifest_digests_are_logged(fake_mlflow):
         "dataset_order": "sha256:bbb",
         "created": "2026-10-09T12:00:00",
     }
+    assert fake_mlflow.dicts == [], "a manifest with no architecture in it uploads none"
+
+
+def test_the_architecture_of_the_built_model_is_uploaded_from_the_manifest(fake_mlflow):
+    """It goes up as JSON: a layer list outgrows a param or a tag, which are capped in length."""
+    architecture = {
+        "model": "Raman_CNN_Liu",
+        "total_params": 3,
+        "layers": [
+            {"name": "dense", "class": "Dense", "output_shape": [None, 3], "params": 3},
+        ],
+    }
+    manifest = runs.RunManifest(
+        name="run_a",
+        created="2026-10-09T12:00:00",
+        input_size=7722,
+        num_classes=483,
+        x_min=26.288,
+        x_max=1570.488,
+        architecture=architecture,
+    )
+
+    with tracking.run(TrainConfig(), "run_a") as tracked:
+        tracked.log_manifest(manifest)
+
+    assert fake_mlflow.dicts == [(tracking.ARCHITECTURE_ARTIFACT, architecture)]
 
 
 def test_the_named_files_are_uploaded_and_a_missing_one_is_skipped(fake_mlflow, tmp_path):

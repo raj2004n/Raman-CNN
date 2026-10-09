@@ -1,9 +1,10 @@
 """Trains the Raman CNN and writes one run directory for prediction to load.
 
 The training flow is a function of a ``TrainConfig`` rather than module level code, so
-importing this module does not train anything and a second dataset is a different
-config rather than an edit. The command line entry point is ``main``, and its defaults
-come from the same config, so the documented defaults and the code cannot disagree.
+importing this module does not train anything and a second dataset, or the other
+architecture, is a different config rather than an edit. The command line entry point is
+``main``, and its defaults come from the same config, so the documented defaults and the
+code cannot disagree.
 
 A run is also mirrored into MLflow when the tracking extra is installed and the config
 asks for it, which is a second, searchable copy of the same facts. The run directory is
@@ -12,6 +13,7 @@ written either way and stays the record a prediction loads.
 
 import argparse
 import logging
+from dataclasses import replace
 
 import numpy as np
 from keras.utils import plot_model, set_random_seed, to_categorical
@@ -19,11 +21,11 @@ from sklearn.preprocessing import LabelEncoder
 from sklearn.utils.class_weight import compute_class_weight
 
 from src import logs
-from src.config import TrainConfig
+from src.config import CnnConfig, TrainConfig
 from src.cnn import runs, tracking
 from src.cnn.cnn_preprocessing import build_augmented_dataset, leave_one_out_split, standardise_data
 from src.cnn.evaluate import show_results
-from src.cnn.model import CNN_Model_Liu
+from src.cnn.model import MODELS
 from src.data.rruff import load_archive, mineral, select_for_training, substance
 
 logger = logging.getLogger(__name__)
@@ -39,11 +41,27 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     in full, with nothing held back to stop it early, and the test spectra are read only
     after it to score the finished model. The run directory records the input size and the
     wavenumber range, because a prediction has to reproduce both, and it records the seed,
-    the dataset digests and the versions the run used, so the accuracy it reports can be
-    traced back to a run that can be repeated. When ``cfg.track`` is set and MLflow is
-    installed the same facts are mirrored to a tracked run, whose id goes into the
-    manifest; otherwise the run directory is written alone and nothing is tracked.
+    the dataset digests, the versions the run used and the architecture of the network it
+    built, so the accuracy it reports can be traced back to a run that can be repeated and
+    which network produced it does not have to be inferred from the run's name. When
+    ``cfg.track`` is set and MLflow is installed the same facts are mirrored to a tracked
+    run, whose id goes into the manifest; otherwise the run directory is written alone and
+    nothing is tracked.
+
+    The network built is the one ``cfg.model`` names, from the settings in
+    ``cfg.architecture``, so the same flow trains either architecture in ``src/cnn.model``
+    and a run which varies one of those settings is repeatable from its own record; a name
+    no builder has is refused before anything is read.
+
+    Raises:
+        ValueError: ``cfg.model`` does not name a builder in ``src.cnn.model.MODELS``.
     """
+    if cfg.model not in MODELS:
+        raise ValueError(
+            f"{cfg.model!r} is not an architecture this framework builds; "
+            f"choose one of {', '.join(sorted(MODELS))}"
+        )
+
     run_name = cfg.name or runs.new_run_name()
     run_dir = runs.run_directory(run_name)
 
@@ -53,10 +71,16 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     # saved left that case failing on the plot with no such file or directory.
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    # The architecture comes out of the run's config, so the settings the model is built from
+    # are the ones the run's own record and its tracked copy both name. A config built here
+    # instead would be a second object whose agreement with the record lasts only as long as
+    # the defaults do.
+    arch = cfg.architecture
+
     # Everything the run does sits inside the tracked block, so an exception part way
     # through still closes the MLflow run rather than leaving one open. The block does
     # nothing when tracking is off or MLflow is not installed.
-    with tracking.run(cfg, run_name, enabled=cfg.track) as tracked:
+    with tracking.run(cfg, run_name, arch=arch, enabled=cfg.track) as tracked:
         # The one source of randomness for the data side: this generator decides which
         # spectrum each class holds out and how the rest are augmented. It is a local
         # generator rather than a seed set on the global one, so the run is repeatable from
@@ -110,7 +134,7 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         # down as an argument. Seeding it here, immediately before the model is built, is what
         # makes two runs of the same config produce the same weights.
         set_random_seed(cfg.seed)
-        model = CNN_Model_Liu(num_classes, cfg.input_size)
+        model = MODELS[cfg.model](num_classes, cfg.input_size, arch)
         model.summary()
         plot_model(model, to_file=run_dir / runs.MODEL_PLOT_NAME, show_shapes=True)
 
@@ -155,15 +179,16 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         show_results(history, metrics, run_dir / runs.TRAINING_CURVES_NAME)
 
         # The tracked copy is filled in last, once the run directory holds everything: the
-        # curves and the model diagram exist only now, and the data digests are read out of
-        # the manifest rather than measured a second time.
+        # curves exist only now, and the data digests and the architecture are read out of
+        # the manifest rather than measured a second time. The model diagram stays in the run
+        # directory: it is the largest of the files a run writes, and the layer list it draws
+        # travels in the architecture instead.
         tracked.log_history(history)
         tracked.log_metrics(metrics)
         tracked.log_manifest(manifest)
         tracked.log_files([
             run_dir / runs.MANIFEST_NAME,
             run_dir / runs.TRAINING_CURVES_NAME,
-            run_dir / runs.MODEL_PLOT_NAME,
         ])
 
     return manifest
@@ -220,6 +245,20 @@ def parse_args(argv=None):
         help="seed for the held-out split, the augmentations and the initial weights.",
     )
     parser.add_argument(
+        "--model",
+        choices=sorted(MODELS),
+        default=TrainConfig.model,
+        help="architecture to build: 'liu' for the network drawn in the paper, 'legacy' for "
+             "the earlier one.",
+    )
+    parser.add_argument(
+        "--negative-slope",
+        type=float,
+        default=CnnConfig.negative_slope,
+        help="gradient on the negative half of the LeakyReLU in the paper's model; the "
+             "paper writes it as alpha and gives it no value.",
+    )
+    parser.add_argument(
         "--track",
         action=argparse.BooleanOptionalAction,
         default=TrainConfig.track,
@@ -248,6 +287,8 @@ def main(argv=None):
         shift_samples=args.shift_samples,
         noise_fraction=args.noise_fraction,
         seed=args.seed,
+        model=args.model,
+        architecture=replace(CnnConfig(), negative_slope=args.negative_slope),
         name=args.name,
         track=args.track,
     ))

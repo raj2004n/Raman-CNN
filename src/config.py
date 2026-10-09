@@ -6,7 +6,7 @@ here is a frozen dataclass with defaults that reproduce the behaviour that was
 inlined, so constructing the default object changes nothing.
 """
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 #: The seed the configs here start from. Training and decomposition are separate jobs, so
 #: either can be pointed somewhere else, but a number quoted from one of them is
@@ -85,6 +85,12 @@ class CnnConfig:
 
     ``initializer_variance`` is a variance, and the initialiser is built with its
     square root as the standard deviation.
+
+    ``negative_slope`` is the gradient on the negative half of the LeakyReLU. The paper
+    writes it as alpha and gives it no value, so the default is the 0.01 of Maas et al.,
+    the reference the paper cites for the function. Only the paper's model reads it: the
+    earlier model leaves its slope at the framework's default, and moving that one to this
+    value would change a network whose runs are already recorded.
     """
 
     conv_filters: tuple[int, ...] = (16, 32, 64)
@@ -92,6 +98,7 @@ class CnnConfig:
     pool_size: int = 2
     dense_units: int = 2048
     dropout: float = 0.5
+    negative_slope: float = 0.01
     initializer_variance: float = 0.05
     learning_rate: float = 0.001
     beta_1: float = 0.9
@@ -134,6 +141,17 @@ class TrainConfig:
     number rather than None, because a training run with no seed cannot be replayed and
     the record of it would say nothing.
 
+    ``model`` names the architecture to build, as ``src/cnn/model.py`` names it: ``"liu"``
+    for the network drawn in the paper, ``"legacy"`` for the earlier one. Both are built
+    from ``CnnConfig`` and take the same arguments, so this name is all that differs
+    between two runs over the same data, seed and architecture.
+
+    ``architecture`` is that ``CnnConfig``, the settings the named builder reads. It is a
+    field rather than a constant inside the training flow so that a run which varies one of
+    them, the LeakyReLU's slope say, is repeatable from its own record: two such runs have
+    the same shapes and the same parameter count, so nothing else in the record tells them
+    apart.
+
     ``track`` decides whether the run is also mirrored into MLflow. The run directory is
     written either way, so this only chooses whether a searchable copy of the same facts
     is kept; it does nothing when the tracking extra is not installed.
@@ -153,6 +171,8 @@ class TrainConfig:
     shift_samples: int = 25
     noise_fraction: float = 0.02
     seed: int = PROJECT_SEED
+    model: str = "liu"
+    architecture: CnnConfig = field(default_factory=CnnConfig)
     name: str | None = None
     track: bool = True
 

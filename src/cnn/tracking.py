@@ -40,6 +40,12 @@ MLRUNS_DIRNAME = "mlruns"
 #: so this module and MLflow cannot disagree about where a run went.
 TRACKING_URI_ENV = "MLFLOW_TRACKING_URI"
 
+#: The artifact the layer list of the built model is uploaded as. JSON rather than a tag,
+#: because MLflow caps a param and a tag at a few thousand characters and a layer list grows
+#: with the network, and because a run's architecture is worth reading as data rather than as
+#: the diagram beside it, which cannot be searched or diffed.
+ARCHITECTURE_ARTIFACT = "architecture.json"
+
 
 def _mlflow():
     """The mlflow module, or None when the tracking extra is not installed.
@@ -112,11 +118,12 @@ class TrackedRun:
         self._mlflow.log_metrics({key: float(value) for key, value in metrics.items()})
 
     def log_manifest(self, manifest):
-        """The facts only the run's record knows, written as tags on the MLflow run.
+        """The facts only the run's record knows, written as tags and as one small artifact.
 
-        The digests identify the data the run read and the order it read it in. They are
-        read out of the manifest rather than measured again, so the two records cannot
-        disagree about the same run.
+        The digests identify the data the run read and the order it read it in, and the
+        architecture is the layer list of the model that was built. Both are read out of the
+        manifest rather than measured again, so the two records cannot disagree about the
+        same run.
         """
         if not self.tracked:
             return
@@ -126,6 +133,8 @@ class TrackedRun:
             "dataset_order": manifest.dataset_order or "not recorded",
             "created": manifest.created,
         })
+        if manifest.architecture:
+            self._mlflow.log_dict(manifest.architecture, ARCHITECTURE_ARTIFACT)
 
     def log_files(self, paths):
         """Copies the named files into the run, skipping any that is not there.
@@ -142,7 +151,7 @@ class TrackedRun:
 
 
 @contextmanager
-def run(cfg, run_name, enabled=True, root=None):
+def run(cfg, run_name, arch=None, enabled=True, root=None):
     """Records a training run in MLflow for the duration of the ``with`` block.
 
     Yields a ``TrackedRun`` whose ``run_id`` the caller writes into the run's own manifest,
@@ -153,6 +162,9 @@ def run(cfg, run_name, enabled=True, root=None):
         cfg (TrainConfig): The settings, logged as the run's params.
         run_name (str): The run directory's name, used as the MLflow run's name and
             recorded as a tag, so the two records are found by the same string.
+        arch (CnnConfig, optional): The architecture the model is built from, logged beside
+            the training settings so the two runs the same data can be told apart by the
+            network rather than by their names. None logs the training settings alone.
         enabled (bool): Whether to track at all. False is the command line's ``--no-track``.
         root (str | Path | None): An artifacts directory to keep the file store in. See
             ``tracking_uri``.
@@ -174,8 +186,16 @@ def run(cfg, run_name, enabled=True, root=None):
     mlflow_module.set_experiment(EXPERIMENT_NAME)
 
     # The params are stringified because MLflow stores a param as text, and a config holds
-    # values such as None and the folders tuple that it would otherwise refuse.
-    params = {key: str(value) for key, value in asdict(cfg).items()}
+    # values such as None and the folders tuple that it would otherwise refuse. The
+    # architecture's settings go in the same set: both are flat records of scalars, and no
+    # name occurs in both, so one param set describes the settings and the network. A field
+    # holding a nested config is skipped rather than stringified, since the architecture it
+    # holds is passed in as ``arch``: writing the object out would record those same
+    # settings a second time as a single unreadable blob.
+    settings = {key: value for key, value in asdict(cfg).items() if not isinstance(value, dict)}
+    params = {key: str(value) for key, value in settings.items()}
+    if arch is not None:
+        params.update({key: str(value) for key, value in asdict(arch).items()})
 
     with mlflow_module.start_run(run_name=run_name) as active:
         tracked = TrackedRun(mlflow_module, active.info.run_id)

@@ -9,21 +9,43 @@ config names and the export pattern it selects, not the whole archive root.
 from __future__ import annotations
 
 import json
+import types
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from src.config import TrainConfig
+from src.config import CnnConfig, TrainConfig
 from src.cnn import runs
 
 
+class _Layer:
+    """Stands in for one layer of a built model: a name, an output shape and a weight count."""
+
+    def __init__(self, name, shape, params):
+        self.name = name
+        self.output = types.SimpleNamespace(shape=shape)
+        self._params = params
+
+    def count_params(self):
+        return self._params
+
+
 class _Model:
-    """Stands in for a trained model: saving a run only asks it to write itself."""
+    """Stands in for a trained model: a run writes it down and describes the layers in it."""
+
+    name = "Raman_CNN_Liu"
+    layers = (
+        _Layer("conv1d", (None, 3, 16), 352),
+        _Layer("dense", (None, 2), 66),
+    )
 
     def save(self, path):
         Path(path).write_bytes(b"weights")
+
+    def count_params(self):
+        return sum(layer.count_params() for layer in self.layers)
 
 
 class _Encoder:
@@ -142,3 +164,71 @@ def test_a_manifest_written_before_tracking_reads_as_untracked():
     }))
 
     assert manifest.mlflow_run_id is None
+
+
+def test_a_run_records_the_architecture_it_trained(tmp_path):
+    """Which network a run holds travels in its config, so two runs cannot read alike."""
+    _write(tmp_path, "excellent_unoriented", "a__Raman_Data_RAW__532.txt")
+
+    manifest = runs.save_run(
+        tmp_path / "run_a",
+        config=replace(_config(tmp_path), model="legacy"),
+        model=_Model(),
+        encoder=_Encoder(),
+    )
+
+    assert manifest.config["model"] == "legacy"
+
+
+def test_a_run_records_the_settings_its_model_was_built_from(tmp_path):
+    """The architecture settings travel in the config, since the layer list does not show them.
+
+    A slope other than the default changes no shape and no parameter count, so the config is
+    the only part of the record from which such a run can be repeated.
+    """
+    _write(tmp_path, "excellent_unoriented", "a__Raman_Data_RAW__532.txt")
+
+    manifest = runs.save_run(
+        tmp_path / "run_a",
+        config=replace(_config(tmp_path), architecture=replace(CnnConfig(), negative_slope=0.3)),
+        model=_Model(),
+        encoder=_Encoder(),
+    )
+
+    assert manifest.config["architecture"]["negative_slope"] == 0.3
+    written = runs.RunManifest.from_json((tmp_path / "run_a" / runs.MANIFEST_NAME).read_text())
+    assert written.config["architecture"]["negative_slope"] == 0.3, (
+        "the settings survive the round trip through run.json"
+    )
+
+
+def test_a_run_records_the_architecture_of_the_model_it_saved(tmp_path):
+    """The layer list is read off the model, so the record cannot describe another network."""
+    _write(tmp_path, "excellent_unoriented", "a__Raman_Data_RAW__532.txt")
+
+    manifest = runs.save_run(
+        tmp_path / "run_a",
+        config=_config(tmp_path),
+        model=_Model(),
+        encoder=_Encoder(),
+    )
+
+    architecture = manifest.architecture
+    assert architecture["model"] == "Raman_CNN_Liu"
+    assert architecture["total_params"] == 418
+    assert [layer["name"] for layer in architecture["layers"]] == ["conv1d", "dense"]
+    assert [tuple(layer["output_shape"]) for layer in architecture["layers"]] == [(None, 3, 16), (None, 2)]
+    assert [layer["params"] for layer in architecture["layers"]] == [352, 66]
+
+    written = runs.RunManifest.from_json((tmp_path / "run_a" / runs.MANIFEST_NAME).read_text())
+    assert written.architecture == architecture, "the layer list survives the round trip"
+
+
+def test_a_manifest_written_before_the_architecture_reads_as_empty():
+    """The field has a default, so a run.json from before it existed still loads."""
+    manifest = runs.RunManifest.from_json(json.dumps({
+        "name": "run_a", "created": "2026-01-01T00:00:00", "input_size": 100,
+        "num_classes": 2, "x_min": 0.0, "x_max": 10.0,
+    }))
+
+    assert manifest.architecture == {}

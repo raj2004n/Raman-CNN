@@ -17,7 +17,8 @@ import numpy as np
 import pytest
 import ramanspy as rp
 
-from src.config import TrainConfig
+from src.config import CnnConfig, TrainConfig
+from src.cnn import runs
 from src.cnn import train as train_module
 from src.data import rruff
 
@@ -60,6 +61,8 @@ def test_the_command_line_defaults_are_the_config_defaults():
     assert args.shift_samples == TrainConfig.shift_samples
     assert args.noise_fraction == TrainConfig.noise_fraction
     assert args.seed == TrainConfig.seed
+    assert args.model == TrainConfig.model
+    assert args.negative_slope == CnnConfig.negative_slope
     assert args.name is None
     assert args.track == TrainConfig.track
 
@@ -71,7 +74,7 @@ def test_the_command_line_can_over_rule_every_default():
          "--input-size", "1200", "--x-min", "100", "--x-max", "900",
          "--epochs", "5", "--n-shift", "0", "--n-noise", "0",
          "--shift-samples", "4", "--noise-fraction", "0.05", "--seed", "4",
-         "--name", "trial", "--no-track"]
+         "--model", "legacy", "--negative-slope", "0.3", "--name", "trial", "--no-track"]
     )
 
     assert args.dataset == OTHER_DATASET
@@ -81,6 +84,8 @@ def test_the_command_line_can_over_rule_every_default():
     assert (args.n_shift, args.n_noise) == (0, 0)
     assert (args.shift_samples, args.noise_fraction) == (4, 0.05)
     assert args.seed == 4
+    assert args.model == "legacy"
+    assert args.negative_slope == 0.3
     assert args.name == "trial"
     assert args.track is False
 
@@ -144,11 +149,20 @@ def training(monkeypatch):
 
     monkeypatch.setattr(train_module, "select_for_training", fake_screen)
 
-    def fake_model(num_classes, input_size, cfg=None):
-        recorded["model_args"] = {"num_classes": num_classes, "input_size": input_size}
-        return recorded["model"]
+    def fake_builder(name):
+        """Stands in for one architecture, recording which name was asked for."""
 
-    monkeypatch.setattr(train_module, "CNN_Model_Liu", fake_model)
+        def build(num_classes, input_size, cfg=None):
+            recorded["model_args"] = {
+                "num_classes": num_classes, "input_size": input_size, "model": name,
+                "arch": cfg,
+            }
+            return recorded["model"]
+
+        return build
+
+    for name in train_module.MODELS:
+        monkeypatch.setitem(train_module.MODELS, name, fake_builder(name))
 
     def fake_standardise(spectra, target_length, x_min, x_max):
         recorded.setdefault("standardise", []).append(
@@ -212,8 +226,10 @@ def training(monkeypatch):
             self.logged["files"] = list(paths)
 
     @contextmanager
-    def fake_tracking_run(cfg, run_name, enabled=True, root=None):
-        recorded["tracking"] = {"cfg": cfg, "run_name": run_name, "enabled": enabled}
+    def fake_tracking_run(cfg, run_name, arch=None, enabled=True, root=None):
+        recorded["tracking"] = {
+            "cfg": cfg, "run_name": run_name, "arch": arch, "enabled": enabled
+        }
         recorded["tracked"] = _FakeTracked()
         yield recorded["tracked"]
 
@@ -375,3 +391,57 @@ def test_the_config_decides_whether_a_run_is_tracked(training):
     train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", track=False))
 
     assert training["tracking"]["enabled"] is False
+
+
+def test_the_config_picks_which_architecture_is_built(training):
+    """Same data, same seed, two networks: the name in the config is what chooses."""
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+
+    assert TrainConfig.model == "liu", "the paper's network stays the default"
+    assert training["model_args"]["model"] == "liu"
+
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", model="legacy"))
+
+    assert training["model_args"]["model"] == "legacy"
+
+
+def test_an_architecture_that_is_not_built_is_refused_before_the_data_is_read(training):
+    """A name no builder has fails on the config, not part way through a run."""
+    with pytest.raises(ValueError, match="not an architecture this framework builds"):
+        train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", model="lenet"))
+
+    assert "archive" not in training, "the refusal comes before anything is read"
+
+
+def test_the_architecture_the_model_is_built_from_is_the_one_the_run_names(training):
+    """The builder and the record take one architecture object, so the two cannot disagree.
+
+    A config built where it is logged, rather than where the model is built, is a second
+    object whose agreement with the first lasts only as long as the defaults do.
+    """
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+
+    arch = training["model_args"]["arch"]
+    assert isinstance(arch, CnnConfig), "the builder is handed the architecture to build from"
+    assert arch is training["save_run"]["config"].architecture, "the one the run's config names"
+    assert training["tracking"]["arch"] is arch, "and the tracked run names that same one"
+
+
+def test_the_architecture_the_command_line_names_reaches_the_model(training):
+    """A slope asked for on the command line is the slope the builder is given."""
+    train_module.main(
+        ["--dataset", OTHER_DATASET, "--name", "trial", "--negative-slope", "0.3", "--no-track"]
+    )
+
+    arch = training["model_args"]["arch"]
+    assert arch.negative_slope == 0.3
+    assert training["save_run"]["config"].architecture is arch
+
+
+def test_the_model_diagram_stays_out_of_the_tracked_run(training):
+    """The layer list travels as data, so the picture of the same thing is not uploaded."""
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+
+    assert training["tracked"].logged["files"] == [
+        runs.MANIFEST_NAME, runs.TRAINING_CURVES_NAME
+    ]

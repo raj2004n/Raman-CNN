@@ -19,6 +19,7 @@ from dataclasses import replace
 import pytest
 
 from src.config import CnnConfig
+from src.cnn import runs
 from src.cnn.model import CNN_Model, CNN_Model_Liu
 
 NUM_CLASSES = 3
@@ -212,7 +213,7 @@ def test_the_paper_architecture_uses_the_papers_slope():
     slopes = [layer.negative_slope for layer in model.layers if type(layer).__name__ == "LeakyReLU"]
     assert slopes == [0.01, 0.01, 0.01]
 
-    steeper = CNN_Model_Liu(NUM_CLASSES, INPUT_SIZE, negative_slope=0.1)
+    steeper = CNN_Model_Liu(NUM_CLASSES, INPUT_SIZE, cfg=replace(CnnConfig(), negative_slope=0.1))
     assert {layer.negative_slope for layer in steeper.layers if type(layer).__name__ == "LeakyReLU"} == {0.1}
 
 
@@ -224,3 +225,25 @@ def test_the_paper_architecture_takes_the_configs_architecture_and_optimiser():
     shapes = _conv_shapes(model)
     assert shapes == [(None, 1980, 32), (None, 980, 64), (None, 486, 128)]
     assert model.optimizer.learning_rate.numpy() == pytest.approx(0.01)
+
+
+def test_the_recorded_architecture_is_the_layer_list_this_file_pins():
+    """``model_architecture`` reads off the built model what the expected list already states.
+
+    The names are left out of the comparison here: Keras numbers a layer's name from a count
+    that runs across every model the process has built, so the names depend on how many were
+    built before this one.
+    """
+    model = CNN_Model(NUM_CLASSES, INPUT_SIZE)
+
+    architecture = runs.model_architecture(model)
+
+    assert architecture["model"] == "Raman_CNN"
+    assert architecture["total_params"] == EXPECTED_PARAMS
+    assert [
+        (layer["class"], tuple(layer["output_shape"])) for layer in architecture["layers"]
+    ] == [(kind, shape) for _, kind, shape in EXPECTED_LAYERS]
+
+    # each layer carries its own count, and a layer with no weights counts zero rather than
+    # being left out: the input layer is the first row and the first convolution is the second
+    assert [layer["params"] for layer in architecture["layers"][:2]] == [0, 21 * 16 + 16]

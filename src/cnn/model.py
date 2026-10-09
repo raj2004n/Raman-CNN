@@ -57,17 +57,15 @@ def CNN_Model(num_classes, input_size, cfg=None):
     return model
 
 
-def CNN_Model_Liu(num_classes, input_size, cfg=None, negative_slope=0.01):
+def CNN_Model_Liu(num_classes, input_size, cfg=None):
     """Builds and compiles the model as Liu et al. draw it in Fig. 1 of their 2017 paper.
 
     Args:
         num_classes (int): Number of output classes, so the width of the final dense layer.
         input_size (int): Number of points on the standardised wavenumber axis.
         cfg (CnnConfig, optional): The architecture and optimiser settings. Defaults to
-            CnnConfig(), which both models are built from.
-        negative_slope (float): The gradient of the LeakyReLU's negative half. The paper writes
-            it as alpha and gives it no value, so this is the 0.01 of Maas et al., the reference
-            the paper cites for the function.
+            CnnConfig(), which both models are built from. Its ``negative_slope`` is the
+            paper's alpha, which the paper leaves without a value.
 
     Returns:
         The compiled Keras model.
@@ -89,7 +87,7 @@ def CNN_Model_Liu(num_classes, input_size, cfg=None, negative_slope=0.01):
     for filters, kernel_size in zip(cfg.conv_filters, cfg.conv_kernel_sizes):
         x = Conv1D(filters=filters, kernel_size=kernel_size, kernel_initializer=initializer)(x)
         x = BatchNormalization()(x)
-        x = LeakyReLU(negative_slope=negative_slope)(x)
+        x = LeakyReLU(negative_slope=cfg.negative_slope)(x)
         x = MaxPool1D(cfg.pool_size, cfg.pool_size)(x)
 
     x = Flatten()(x)
@@ -118,3 +116,11 @@ def CNN_Model_Liu(num_classes, input_size, cfg=None, negative_slope=0.01):
     model.compile(optimizer=opt, loss='categorical_crossentropy', metrics=['accuracy'])
 
     return model
+
+
+#: The architectures a run can be built from, under the names the training config and the
+#: command line use. Both builders take the same two arguments and read the same ``CnnConfig``,
+#: so the name is all that differs at the call site. They differ in the dense head: the earlier
+#: one applies its tanh inside the dense layer, before the normalisation, and leaves the dense
+#: vector unpooled, where ``liu`` normalises first and pools the vector as the figure draws it.
+MODELS = {"liu": CNN_Model_Liu, "legacy": CNN_Model}

@@ -181,6 +181,35 @@ def dataset_order_digest(root, files):
     return "sha256:" + hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 
 
+def model_architecture(model):
+    """The built model as data: its name, its size, and one row per layer.
+
+    What the layers were asked to be is a config. This is what they came out as, and the
+    shapes are the part a config cannot state, since they follow from the input length. The
+    layer list and the parameter count are what identify the network a run holds, so they are
+    recorded here rather than left to the diagram a run also writes, which is a picture and
+    can be neither searched nor diffed.
+
+    Args:
+        model: A built Keras model, the one ``save_run`` is writing.
+
+    Returns:
+        dict: The model's name, its total parameter count, and its layers in the order they
+        run, each with its name, its class, its output shape and its parameter count.
+    """
+    layers = []
+    for layer in model.layers:
+        shape = [None if size is None else int(size) for size in layer.output.shape]
+        layers.append({
+            "name": layer.name,
+            "class": type(layer).__name__,
+            "output_shape": shape,
+            "params": int(layer.count_params()),
+        })
+
+    return {"model": model.name, "total_params": int(model.count_params()), "layers": layers}
+
+
 @dataclass(frozen=True)
 class RunManifest:
     """What a model was trained with, as written to and read back from ``run.json``.
@@ -206,6 +235,9 @@ class RunManifest:
             spectra.
         config: The training config as it was passed, so the epoch cap and the
             augmentation counts travel with the run.
+        architecture: The layer list of the model that was built, from ``model_architecture``,
+            so which network a run holds is readable without opening the diagram or the
+            weights file.
     """
 
     name: str
@@ -223,6 +255,7 @@ class RunManifest:
     mlflow_run_id: str | None = None
     metrics: dict = field(default_factory=dict)
     config: dict = field(default_factory=dict)
+    architecture: dict = field(default_factory=dict)
 
     def to_json(self):
         """The manifest as the text of a ``run.json``.
@@ -376,7 +409,9 @@ def save_run(directory, config, model, encoder, metrics=None, mlflow_run_id=None
             that comes from a setting is read out of it, so the record cannot disagree
             with what was trained: there is one object rather than two lists that have to
             be kept in step.
-        model: The trained Keras model.
+        model: The trained Keras model. Its architecture is described from the model itself,
+            so the layer list in the record is the one that was built rather than a second
+            reading of the settings it was built from.
         encoder: The fitted ``LabelEncoder`` that maps predictions back to minerals.
         metrics (dict, optional): What the fitted model scored, usually the loss and
             accuracy from ``model.evaluate`` on the held-out spectra. Recorded as given.
@@ -413,6 +448,7 @@ def save_run(directory, config, model, encoder, metrics=None, mlflow_run_id=None
         mlflow_run_id=mlflow_run_id,
         metrics=dict(metrics or {}),
         config=asdict(config),
+        architecture=model_architecture(model),
     )
 
     model.save(directory / MODEL_NAME)
