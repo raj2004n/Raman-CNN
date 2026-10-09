@@ -115,6 +115,13 @@ at a server, tracking is a file store under `artifacts/mlruns`, which needs noth
 Training says so and continues untracked when the extra is not installed, since the run
 directory it writes is the record either way.
 
+Beside the run directory's own facts, a tracked run holds the diagnostics that only a
+searchable store wants: how the split balanced the classes and the weights it gave them,
+the held-out scores broken down class by class with the confusion matrix, which spectra
+were held out, how long the fit took, and the commit the code was at. The model, the
+encoder and the model diagram stay in the run directory, which is still what a prediction
+loads.
+
 Installing the extra also holds pandas below 3 and protobuf below 7, which is MLflow's own
 cap on them and not a choice made here. Both are below what the core environment pins, so
 the extra is deliberately left out of `requirements.txt`, whose pins describe the

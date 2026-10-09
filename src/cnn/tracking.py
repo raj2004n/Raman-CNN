@@ -7,6 +7,12 @@ runs can be searched and compared without walking the filesystem. The directory 
 authoritative, and the two records point at each other: the MLflow run is named after the
 run directory, and the manifest carries the MLflow run's id.
 
+The tracked copy also carries facts the directory does not, because they are diagnostics
+rather than something a prediction loads: how the split balanced the classes, which spectra
+were held out, what the model scored class by class, how long the fit took, and the commit
+the code was at. A number is only defensible with these beside it, and none of them can be
+recovered from the run directory alone.
+
 MLflow is an optional dependency. When the tracking extra is not installed, or a run is
 told not to track, every call here is inert and the run proceeds untracked, because a
 tracker is a convenience rather than something training needs.
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -46,6 +53,20 @@ TRACKING_URI_ENV = "MLFLOW_TRACKING_URI"
 #: the diagram beside it, which cannot be searched or diffed.
 ARCHITECTURE_ARTIFACT = "architecture.json"
 
+#: The artifact the per-class held-out scores and the confusion matrix are uploaded as. The
+#: class list grows with the dataset, so this is JSON for the same reason as the layer list.
+CLASS_SCORES_ARTIFACT = "class_scores.json"
+
+#: The artifact the per-class counts and weights are uploaded as.
+CLASS_BALANCE_ARTIFACT = "class_balance.json"
+
+#: The artifact the held-out spectra are listed in, by the fields that name a measurement.
+HELD_OUT_ARTIFACT = "held_out.json"
+
+#: The artifact the recorded package versions are uploaded as. A version per package
+#: outgrows the tag budget, and the manifest already holds the same mapping.
+PACKAGE_VERSIONS_ARTIFACT = "package_versions.json"
+
 
 def _mlflow():
     """The mlflow module, or None when the tracking extra is not installed.
@@ -63,6 +84,38 @@ def _mlflow():
 def available():
     """Whether MLflow is installed, so a caller can say a run went untracked."""
     return _mlflow() is not None
+
+
+def git_revision(root=None):
+    """The commit the code was at, and whether the tree had uncommitted changes.
+
+    A run's numbers depend on the code that produced them as much as on the data, and the
+    manifest's digests cover neither. Only the checkout knows its own revision, so it is
+    read from git rather than recorded in a file the run also writes.
+
+    Args:
+        root (str | Path | None): The repository to ask. Defaults to this package's own
+            checkout, since a run's artifacts directory is not where its code lives.
+
+    Returns:
+        dict: ``commit``, the full commit hash, or ``"not recorded"`` when git is missing
+        or the directory is not a checkout; and ``dirty``, whether tracked files have
+        uncommitted changes, or None when that could not be read.
+    """
+    directory = str(paths.REPO_ROOT if root is None else Path(root))
+    try:
+        commit = subprocess.run(
+            ["git", "-C", directory, "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "-C", directory, "status", "--porcelain"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": "not recorded", "dirty": None}
+    return {"commit": commit or "not recorded", "dirty": bool(status.strip())}
+
 
 
 def tracking_uri(root=None):
@@ -117,13 +170,77 @@ class TrackedRun:
             return
         self._mlflow.log_metrics({key: float(value) for key, value in metrics.items()})
 
+    def log_data(self, counts, class_balance):
+        """How much data the run trained on, and how the split weighted the classes.
+
+        The class weights are computed from the split at run time, so two runs can share
+        every setting in the config and still train differently because their tiers
+        balance the classes differently. The counts and the weights are recorded so such a
+        pair can be told apart without recomputing them from the data.
+
+        Args:
+            counts (dict): The sizes the split produced, logged as params, for example
+                ``{"n_train": 300, "n_test": 12, "n_augmented": 900}``.
+            class_balance (dict): Per-class training and augmented counts and the weight
+                the fit was given, uploaded as one small artifact.
+        """
+        if not self.tracked:
+            return
+        self._mlflow.log_params({key: str(value) for key, value in counts.items()})
+        self._mlflow.log_dict(class_balance, CLASS_BALANCE_ARTIFACT)
+
+    def log_class_scores(self, scores):
+        """The held-out scores per class, and where the model put each spectrum.
+
+        The aggregate accuracy is already a metric. The macro averages are logged beside
+        it because a run that scores well on the classes it saw most and poorly on the
+        rest carries the same accuracy as an even run, and the two are not the same
+        result. The per-class detail and the confusion matrix go up as one artifact, since
+        the class list grows with the dataset.
+        """
+        if not self.tracked:
+            return
+        macro = scores.get("macro", {})
+        self._mlflow.log_metrics({
+            "test_macro_recall": float(macro.get("recall", 0.0)),
+            "test_macro_f1": float(macro.get("f1_score", 0.0)),
+        })
+        self._mlflow.log_dict(scores, CLASS_SCORES_ARTIFACT)
+
+    def log_held_out(self, held_out):
+        """Which spectra the score was measured on, by the fields that name a measurement.
+
+        A held-out score is only meaningful against the set it was taken over. The run's
+        digests pin the dataset, not which half of it was held out, so the held-out spectra
+        are listed here: a replay that would hold out others, or a leak where the twin of a
+        held-out measurement stayed in training, is then visible without re-running the
+        split. Each entry carries the mineral and wavelength a substance is, and the
+        archive's own identifier for the sample.
+        """
+        if not self.tracked:
+            return
+        self._mlflow.log_dict(list(held_out), HELD_OUT_ARTIFACT)
+
+    def log_durations(self, total_seconds, per_epoch):
+        """How long the fit took, in total and epoch by epoch.
+
+        The total is what makes two runs comparable in cost; the per-epoch series is what
+        shows a run whose epochs slowed part way, which a single number would hide.
+        """
+        if not self.tracked:
+            return
+        self._mlflow.log_metric("train_seconds", float(total_seconds))
+        for step, value in enumerate(per_epoch):
+            self._mlflow.log_metric("epoch_seconds", float(value), step=step)
+
     def log_manifest(self, manifest):
         """The facts only the run's record knows, written as tags and as one small artifact.
 
         The digests identify the data the run read and the order it read it in, and the
         architecture is the layer list of the model that was built. Both are read out of the
         manifest rather than measured again, so the two records cannot disagree about the
-        same run.
+        same run. The parameter count goes up beside the layer list as a param, since a
+        tag or an artifact cannot be sorted on the way a run's size would want.
         """
         if not self.tracked:
             return
@@ -135,6 +252,9 @@ class TrackedRun:
         })
         if manifest.architecture:
             self._mlflow.log_dict(manifest.architecture, ARCHITECTURE_ARTIFACT)
+            self._mlflow.log_params({"total_params": str(manifest.architecture["total_params"])})
+        if manifest.package_versions:
+            self._mlflow.log_dict(manifest.package_versions, PACKAGE_VERSIONS_ARTIFACT)
 
     def log_files(self, paths):
         """Copies the named files into the run, skipping any that is not there.
@@ -191,15 +311,27 @@ def run(cfg, run_name, arch=None, enabled=True, root=None):
     # name occurs in both, so one param set describes the settings and the network. A field
     # holding a nested config is skipped rather than stringified, since the architecture it
     # holds is passed in as ``arch``: writing the object out would record those same
-    # settings a second time as a single unreadable blob.
-    settings = {key: value for key, value in asdict(cfg).items() if not isinstance(value, dict)}
+    # settings a second time as a single unreadable blob. ``name`` is skipped for a
+    # different reason: an auto-named run leaves it None, which would be logged as the
+    # string "None" while the run's real name is its MLflow run name and its tag.
+    settings = {
+        key: value
+        for key, value in asdict(cfg).items()
+        if key != "name" and not isinstance(value, dict)
+    }
     params = {key: str(value) for key, value in settings.items()}
     if arch is not None:
         params.update({key: str(value) for key, value in asdict(arch).items()})
 
+    revision = git_revision()
+
     with mlflow_module.start_run(run_name=run_name) as active:
         tracked = TrackedRun(mlflow_module, active.info.run_id)
         mlflow_module.log_params(params)
-        mlflow_module.set_tags({"run_directory": run_name})
+        mlflow_module.set_tags({
+            "run_directory": run_name,
+            "git_commit": revision["commit"],
+            "git_dirty": "not recorded" if revision["dirty"] is None else str(revision["dirty"]),
+        })
         logger.info("Tracking run '%s' in MLflow as %s.", run_name, tracked.run_id)
         yield tracked

@@ -96,6 +96,7 @@ class _FakeModel:
     def __init__(self):
         self.fitted = {}
         self.scored = []
+        self.predicted = []
 
     def summary(self):
         return None
@@ -107,6 +108,12 @@ class _FakeModel:
     def evaluate(self, x, y, **kwargs):
         self.scored.append({"x": x, "y": y, **kwargs})
         return [0.25, 0.75]
+
+    def predict(self, x, **kwargs):
+        self.predicted.append({"x": x, **kwargs})
+        # The fixture holds two classes, so two columns of probabilities are enough for the
+        # argmax the training flow takes; they all point at the first class.
+        return np.tile([1.0, 0.0], (len(x), 1))
 
 
 class _FakeRunDir:
@@ -222,6 +229,19 @@ def training(monkeypatch):
         def log_manifest(self, manifest):
             self.logged["manifest"] = manifest
 
+        def log_data(self, counts, class_balance):
+            self.logged["counts"] = counts
+            self.logged["class_balance"] = class_balance
+
+        def log_class_scores(self, scores):
+            self.logged["scores"] = scores
+
+        def log_held_out(self, held_out):
+            self.logged["held_out"] = list(held_out)
+
+        def log_durations(self, total_seconds, per_epoch):
+            self.logged["durations"] = (total_seconds, list(per_epoch))
+
         def log_files(self, paths):
             self.logged["files"] = list(paths)
 
@@ -273,13 +293,13 @@ def test_the_fit_is_not_given_a_held_out_set_to_stop_on(training):
 
     Passing the test set as validation data let early stopping choose the epoch count from
     the spectra the accuracy is later reported on, so the fit is given neither a validation
-    set nor a callback that reads one.
+    set nor a callback that reads one. The one callback it is given only times the epochs.
     """
     train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", epochs=5))
 
     fitted = training["model"].fitted
     assert "validation_data" not in fitted
-    assert "callbacks" not in fitted
+    assert all(isinstance(callback, train_module.EpochTimer) for callback in fitted["callbacks"])
     assert fitted["epochs"] == 5
 
 
@@ -384,6 +404,48 @@ def test_the_run_is_mirrored_into_mlflow_under_its_own_name(training):
 
     assert training["tracking"]["run_name"] == "trial"
     assert training["tracked"].logged["metrics"] == {"test_loss": 0.25, "test_accuracy": 0.75}
+
+
+def test_the_run_logs_the_split_sizes_and_the_class_balance(training):
+    """The split's sizes and the per-class weights are facts of the run, not of the config."""
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+
+    logged = training["tracked"].logged
+    assert logged["counts"] == {"n_train": 2, "n_test": 2, "n_augmented": 2}, (
+        "one spectrum per class is held out of the four-fixture"
+    )
+    assert set(logged["class_balance"]) == {"calcite", "quartz"}
+    assert all(entry["weight"] > 0 for entry in logged["class_balance"].values())
+
+
+def test_the_run_names_the_spectra_it_held_out(training):
+    """The digests pin the dataset, not the split, so the held-out spectra are logged by name."""
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+
+    held_out = training["tracked"].logged["held_out"]
+    assert {entry["substance"] for entry in held_out} == {"quartz @ 532 nm", "calcite @ 532 nm"}
+    assert all(entry["rruff_id"] == "not recorded" for entry in held_out), (
+        "the fixture header carries no RRUFF id, which is recorded as absent rather than guessed"
+    )
+
+
+def test_the_run_scores_the_held_out_spectra_class_by_class(training):
+    """A single accuracy hides which classes carry it, so the per-class report is logged too."""
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+
+    scores = training["tracked"].logged["scores"]
+    assert set(scores["per_class"]) == {"calcite", "quartz"}
+    assert len(scores["confusion_matrix"]) == 2, "one row and one column per class"
+    assert "recall" in scores["macro"]
+
+
+def test_the_run_logs_how_long_the_fit_took(training):
+    """Cost is recorded beside the score: the epoch timer is read off after the fit returns."""
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+
+    total, per_epoch = training["tracked"].logged["durations"]
+    assert total >= 0.0
+    assert per_epoch == [], "the stand-in fit runs no epochs, so the timer records none"
 
 
 def test_the_config_decides_whether_a_run_is_tracked(training):

@@ -42,7 +42,7 @@ class _FakeMlflow:
         self.experiment = None
         self.started = None
         self.ended = 0
-        self.params = None
+        self.params = {}
         self.tags = []
         self.metrics = []
         self.artifacts = []
@@ -59,7 +59,9 @@ class _FakeMlflow:
         return _FakeActiveRun(self, self.run_id)
 
     def log_params(self, params):
-        self.params = dict(params)
+        # Merged rather than replaced: a run logs its config at the start and a few more
+        # params later, once the data has been read and the model built.
+        self.params.update(params)
 
     def set_tags(self, tags):
         self.tags.append(dict(tags))
@@ -74,7 +76,12 @@ class _FakeMlflow:
         self.artifacts.append(path)
 
     def log_dict(self, dictionary, artifact_file):
-        self.dicts.append((artifact_file, dict(dictionary)))
+        self.dicts.append((artifact_file, dictionary))
+
+
+#: The revision the git stand-in reports, so a test asserting the tags is not reading the
+#: commit this checkout happens to be on.
+FAKE_REVISION = {"commit": "0" * 40, "dirty": False}
 
 
 @pytest.fixture
@@ -82,6 +89,7 @@ def fake_mlflow(monkeypatch):
     """Puts a recording stand-in behind the module's import hook."""
     fake = _FakeMlflow()
     monkeypatch.setattr(tracking, "_mlflow", lambda: fake)
+    monkeypatch.setattr(tracking, "git_revision", lambda *args, **kwargs: dict(FAKE_REVISION))
     return fake
 
 
@@ -113,6 +121,10 @@ def test_a_run_without_mlflow_is_inert(monkeypatch, caplog):
         tracked.log_history(types.SimpleNamespace(history={"loss": [1.0]}))
         tracked.log_metrics({"test_loss": 0.5})
         tracked.log_manifest(types.SimpleNamespace())
+        tracked.log_data({"n_train": 1}, {"quartz": {}})
+        tracked.log_class_scores({"macro": {}})
+        tracked.log_held_out([{"substance": "quartz @ 532 nm"}])
+        tracked.log_durations(1.0, [0.5])
         tracked.log_files([])
 
     assert any("tracking" in record.message for record in caplog.records), (
@@ -143,12 +155,38 @@ def test_a_tracked_run_logs_the_config_as_params(fake_mlflow):
     assert fake_mlflow.params == {
         key: str(value)
         for key, value in asdict(cfg).items()
-        if not isinstance(value, dict)
+        if key != "name" and not isinstance(value, dict)
     }
-    assert fake_mlflow.tags == [{"run_directory": "run_a"}]
+    assert fake_mlflow.tags == [{
+        "run_directory": "run_a",
+        "git_commit": FAKE_REVISION["commit"],
+        "git_dirty": str(FAKE_REVISION["dirty"]),
+    }]
     assert fake_mlflow.experiment == tracking.EXPERIMENT_NAME
     assert fake_mlflow.uri == tracking.tracking_uri()
     assert fake_mlflow.ended == 1
+
+
+def test_the_run_name_is_not_logged_as_a_param(fake_mlflow):
+    """An auto-named run leaves the config's name None, which as a param would read as 'None'.
+
+    The run's real name is its MLflow run name and its ``run_directory`` tag, so the config
+    field is skipped rather than logged as a string that names nothing.
+    """
+    with tracking.run(replace(TrainConfig(), name=None), "run_a"):
+        pass
+
+    assert "name" not in fake_mlflow.params
+    assert fake_mlflow.tags[0]["run_directory"] == "run_a"
+
+
+def test_the_code_revision_is_tagged_on_the_run(fake_mlflow):
+    """The commit and whether the tree was dirty travel with the run, since the digests do not cover them."""
+    with tracking.run(TrainConfig(), "run_a"):
+        pass
+
+    assert fake_mlflow.tags[0]["git_commit"] == FAKE_REVISION["commit"]
+    assert fake_mlflow.tags[0]["git_dirty"] == "False"
 
 
 def test_the_architecture_is_logged_beside_the_training_settings(fake_mlflow):
@@ -160,7 +198,11 @@ def test_the_architecture_is_logged_beside_the_training_settings(fake_mlflow):
         pass
 
     assert fake_mlflow.params == {
-        **{key: str(value) for key, value in asdict(cfg).items() if not isinstance(value, dict)},
+        **{
+            key: str(value)
+            for key, value in asdict(cfg).items()
+            if key != "name" and not isinstance(value, dict)
+        },
         **{key: str(value) for key, value in asdict(arch).items()},
     }
 
@@ -261,6 +303,93 @@ def test_the_architecture_of_the_built_model_is_uploaded_from_the_manifest(fake_
         tracked.log_manifest(manifest)
 
     assert fake_mlflow.dicts == [(tracking.ARCHITECTURE_ARTIFACT, architecture)]
+    assert fake_mlflow.params["total_params"] == "3", "the model's size is searchable as a param"
+
+
+def test_the_package_versions_are_uploaded_from_the_manifest(fake_mlflow):
+    """A version per package outgrows the tag budget, so the mapping goes up as one artifact."""
+    versions = {"keras": "3.0.0", "numpy": "2.0.0"}
+    manifest = runs.RunManifest(
+        name="run_a",
+        created="2026-10-09T12:00:00",
+        input_size=7722,
+        num_classes=483,
+        x_min=26.288,
+        x_max=1570.488,
+        package_versions=versions,
+    )
+
+    with tracking.run(TrainConfig(), "run_a") as tracked:
+        tracked.log_manifest(manifest)
+
+    assert (tracking.PACKAGE_VERSIONS_ARTIFACT, versions) in fake_mlflow.dicts
+
+
+def test_the_split_sizes_and_the_class_balance_are_logged(fake_mlflow):
+    """How the split balanced the classes is a fact about the run that no setting states."""
+    counts = {"n_train": 300, "n_test": 12, "n_augmented": 900}
+    balance = {"quartz": {"train_count": 150, "augmented_count": 450, "weight": 1.0}}
+
+    with tracking.run(TrainConfig(), "run_a") as tracked:
+        tracked.log_data(counts, balance)
+
+    assert fake_mlflow.params["n_train"] == "300"
+    assert fake_mlflow.params["n_augmented"] == "900"
+    assert (tracking.CLASS_BALANCE_ARTIFACT, balance) in fake_mlflow.dicts
+
+
+def test_the_per_class_scores_and_the_confusion_matrix_are_logged(fake_mlflow):
+    """The macro averages are searchable metrics; the detail and the matrix go up together."""
+    scores = {
+        "per_class": {"quartz": {"recall": 0.5}},
+        "macro": {"recall": 0.6, "f1_score": 0.55},
+        "labels": ["quartz"],
+        "confusion_matrix": [[1]],
+    }
+
+    with tracking.run(TrainConfig(), "run_a") as tracked:
+        tracked.log_class_scores(scores)
+
+    assert ("__final__", {"test_macro_recall": 0.6, "test_macro_f1": 0.55}, None) in fake_mlflow.metrics
+    assert (tracking.CLASS_SCORES_ARTIFACT, scores) in fake_mlflow.dicts
+
+
+def test_the_held_out_spectra_are_listed(fake_mlflow):
+    """The digests pin the dataset, not the split, so the held-out spectra are named as data."""
+    held_out = [
+        {"substance": "quartz @ 532 nm", "rruff_id": "R000001"},
+        {"substance": "calcite @ 532 nm", "rruff_id": "R000002"},
+    ]
+
+    with tracking.run(TrainConfig(), "run_a") as tracked:
+        tracked.log_held_out(held_out)
+
+    assert fake_mlflow.dicts == [(tracking.HELD_OUT_ARTIFACT, held_out)]
+
+
+def test_the_fit_duration_is_logged_in_total_and_per_epoch(fake_mlflow):
+    """Cost is measured beside the score: one number for the run, one series for the epochs."""
+    with tracking.run(TrainConfig(), "run_a") as tracked:
+        tracked.log_durations(12.5, [1.0, 1.5])
+
+    assert ("train_seconds", 12.5, None) in fake_mlflow.metrics
+    assert ("epoch_seconds", 1.0, 0) in fake_mlflow.metrics
+    assert ("epoch_seconds", 1.5, 1) in fake_mlflow.metrics
+
+
+def test_git_revision_reads_this_checkout():
+    """The real helper returns a commit hash and a dirty flag, and never raises outside a repo."""
+    revision = tracking.git_revision()
+
+    assert revision["dirty"] is None or isinstance(revision["dirty"], bool)
+    assert revision["commit"] == "not recorded" or len(revision["commit"]) == 40
+
+
+def test_git_revision_records_a_directory_that_is_not_a_checkout(tmp_path):
+    """A run whose code is not in a checkout records that, rather than failing or guessing."""
+    revision = tracking.git_revision(tmp_path)
+
+    assert revision == {"commit": "not recorded", "dirty": None}
 
 
 def test_the_named_files_are_uploaded_and_a_missing_one_is_skipped(fake_mlflow, tmp_path):

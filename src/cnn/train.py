@@ -13,6 +13,7 @@ written either way and stays the record a prediction loads.
 
 import argparse
 import logging
+import time
 from dataclasses import replace
 
 import numpy as np
@@ -24,7 +25,7 @@ from src import logs
 from src.config import CnnConfig, TrainConfig
 from src.cnn import runs, tracking
 from src.cnn.cnn_preprocessing import build_augmented_dataset, leave_one_out_split, standardise_data
-from src.cnn.evaluate import show_results
+from src.cnn.evaluate import EpochTimer, class_scores, show_results
 from src.cnn.model import MODELS
 from src.data.rruff import load_archive, mineral, select_for_training, substance
 
@@ -46,7 +47,10 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     which network produced it does not have to be inferred from the run's name. When
     ``cfg.track`` is set and MLflow is installed the same facts are mirrored to a tracked
     run, whose id goes into the manifest; otherwise the run directory is written alone and
-    nothing is tracked.
+    nothing is tracked. The tracked copy also holds facts the directory does not, because
+    they are wanted for reading a result rather than for loading a model: how the split
+    balanced the classes, the class by class held-out scores and the confusion matrix, which
+    spectra were held out, and how long the fit took.
 
     The network built is the one ``cfg.model`` names, from the settings in
     ``cfg.architecture``, so the same flow trains either architecture in ``src/cnn.model``
@@ -146,14 +150,39 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
 
         y_all = to_categorical(y_all_integers, num_classes)
 
+        # How the split balanced the classes, and how much data each class brought to the
+        # fit. The weights are computed here rather than read from the config, so two runs
+        # over different tiers can share every setting and still train differently; the
+        # counts and the weights travel with the run so that difference is readable.
+        train_counts = np.bincount(le.transform(y_train_labels), minlength=num_classes)
+        augmented_counts = np.bincount(y_all_integers, minlength=num_classes)
+        class_balance = {
+            str(label): {
+                "train_count": int(train_counts[index]),
+                "augmented_count": int(augmented_counts[index]),
+                "weight": float(class_weight_dict[index]),
+            }
+            for index, label in enumerate(classes)
+        }
+        counts = {
+            "n_train": len(train_index),
+            "n_test": len(test_index),
+            "n_augmented": int(len(x_all)),
+        }
+
         # A fixed number of epochs and no held-out set to stop on: stopping where a validation
         # loss flattened would let the spectra the accuracy is reported on decide how long the
-        # model trained, so the schedule is the same for every run instead.
+        # model trained, so the schedule is the same for every run instead. The timer is the
+        # one callback, and it only measures: nothing here reads a held-out loss.
+        timer = EpochTimer()
+        started = time.monotonic()
         history = model.fit(
             x_all, y_all,
             epochs=cfg.epochs,
             class_weight=class_weight_dict,
+            callbacks=[timer],
             )
+        train_seconds = time.monotonic() - started
 
         # What the fitted model scores on the spectra that were held out. This is the
         # number a report quotes, so it is measured here and written into the run's own
@@ -161,6 +190,20 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=0)
         metrics = {"test_loss": float(test_loss), "test_accuracy": float(test_accuracy)}
         logger.info("Held-out accuracy: %.4f over %s spectra", test_accuracy, len(y_test))
+
+        # The accuracy above is one number averaged over every class, so the class by class
+        # breakdown and the misplacements are read here as well. Which spectra were held out
+        # is named too, by the fields that identify a measurement, since the digests pin the
+        # dataset but not the half of it the score was taken over.
+        predicted_labels = le.inverse_transform(np.argmax(model.predict(x_test, verbose=0), axis=1))
+        scores = class_scores(y_test_labels, predicted_labels, classes)
+        held_out = [
+            {
+                "substance": substance(headers[index]),
+                "rruff_id": headers[index].get("RRUFFID", "not recorded"),
+            }
+            for index in test_index
+        ]
 
         # one directory per run, so the settings, the seed and the dataset travel with the
         # model instead of having to be remembered when predicting or when defending a number
@@ -182,10 +225,16 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         # curves exist only now, and the data digests and the architecture are read out of
         # the manifest rather than measured a second time. The model diagram stays in the run
         # directory: it is the largest of the files a run writes, and the layer list it draws
-        # travels in the architecture instead.
+        # travels in the architecture instead. The remaining calls carry facts the directory
+        # does not: how the split balanced the classes, what the model scored class by class,
+        # which spectra were held out, and how long the fit took.
         tracked.log_history(history)
         tracked.log_metrics(metrics)
         tracked.log_manifest(manifest)
+        tracked.log_data(counts, class_balance)
+        tracked.log_class_scores(scores)
+        tracked.log_held_out(held_out)
+        tracked.log_durations(train_seconds, timer.epoch_seconds)
         tracked.log_files([
             run_dir / runs.MANIFEST_NAME,
             run_dir / runs.TRAINING_CURVES_NAME,
