@@ -29,6 +29,16 @@ dev = ["pytest>=8", "httpx>=0.27,<1"]
 # the names that list holds, and a web server is not something a model was trained
 # against. Install it as '.[dev,web]' to run the browser interface and its tests.
 web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+# Run tracking. Not in the list above either, for the same reason plus its size: it pulls
+# a server stack of its own (alembic, sqlalchemy, flask, pyarrow, opentelemetry), and a
+# run records the core list, which a tracker is not part of. Training runs untracked
+# without it. Install it as '.[dev,tracking]' to mirror runs into MLflow.
+#
+# Held below 3 on purpose. MLflow 3 refuses its filesystem tracking backend unless
+# MLFLOW_ALLOW_FILE_STORE is set, and the default store here is a file store under
+# artifacts/ precisely so that tracking a run needs no server. A 3.x install would have
+# to be pointed at a database or told to opt out of that check.
+tracking = ["mlflow>=2.16,<3"]
 # What running a notebook needs that the framework does not. notebooks/test_nn.py is the
 # only file in the tree that imports torch, and keeping it out of the list above keeps the
 # CUDA wheels torch pulls in out of an ordinary install. The three jupyter packages are

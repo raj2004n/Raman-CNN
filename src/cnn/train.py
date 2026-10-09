@@ -4,6 +4,10 @@ The training flow is a function of a ``TrainConfig`` rather than module level co
 importing this module does not train anything and a second dataset is a different
 config rather than an edit. The command line entry point is ``main``, and its defaults
 come from the same config, so the documented defaults and the code cannot disagree.
+
+A run is also mirrored into MLflow when the tracking extra is installed and the config
+asks for it, which is a second, searchable copy of the same facts. The run directory is
+written either way and stays the record a prediction loads.
 """
 
 import argparse
@@ -16,7 +20,7 @@ from sklearn.utils.class_weight import compute_class_weight
 
 from src import logs
 from src.config import TrainConfig
-from src.cnn import runs
+from src.cnn import runs, tracking
 from src.cnn.cnn_preprocessing import build_augmented_dataset, leave_one_out_split, standardise_data
 from src.cnn.evaluate import show_results
 from src.cnn.model import CNN_Model_Liu
@@ -36,7 +40,9 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     after it to score the finished model. The run directory records the input size and the
     wavenumber range, because a prediction has to reproduce both, and it records the seed,
     the dataset digests and the versions the run used, so the accuracy it reports can be
-    traced back to a run that can be repeated.
+    traced back to a run that can be repeated. When ``cfg.track`` is set and MLflow is
+    installed the same facts are mirrored to a tracked run, whose id goes into the
+    manifest; otherwise the run directory is written alone and nothing is tracked.
     """
     run_name = cfg.name or runs.new_run_name()
     run_dir = runs.run_directory(run_name)
@@ -47,101 +53,118 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     # saved left that case failing on the plot with no such file or directory.
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    # The one source of randomness for the data side: this generator decides which
-    # spectrum each class holds out and how the rest are augmented. It is a local
-    # generator rather than a seed set on the global one, so the run is repeatable from
-    # its config no matter what else in the process draws random numbers.
-    rng = np.random.default_rng(cfg.seed)
+    # Everything the run does sits inside the tracked block, so an exception part way
+    # through still closes the MLflow run rather than leaving one open. The block does
+    # nothing when tracking is off or MLflow is not installed.
+    with tracking.run(cfg, run_name, enabled=cfg.track) as tracked:
+        # The one source of randomness for the data side: this generator decides which
+        # spectrum each class holds out and how the rest are augmented. It is a local
+        # generator rather than a seed set on the global one, so the run is repeatable from
+        # its config no matter what else in the process draws random numbers.
+        rng = np.random.default_rng(cfg.seed)
 
-    spectra_list, headers = load_archive(cfg.dataset, cfg.folders, cfg.file_pattern)
-    spectra_list, headers = select_for_training(
-        spectra_list, headers, cfg.unconfirmed_status, cfg.max_wavenumber
-    )
-
-    y_data = [mineral(header) for header in headers]
-    substances = [substance(header) for header in headers]
-
-    train_index, test_index = leave_one_out_split(y_data, rng)
-
-    # one hot encoding
-    le = LabelEncoder()
-    le.fit(y_data)
-
-    classes = le.classes_
-    num_classes = len(classes)
-
-    y_data = np.array(y_data)
-
-    y_train_labels = y_data[train_index]
-    y_test_labels = y_data[test_index]
-
-    y_test = to_categorical(le.transform(y_test_labels), num_classes)
-
-    spectra_train = [spectra_list[i] for i in train_index]
-    spectra_test = [spectra_list[i] for i in test_index]
-
-    # standardise the training and testing data
-    x_train = standardise_data(spectra_train, cfg.input_size, cfg.x_min, cfg.x_max)
-    x_test = standardise_data(spectra_test, cfg.input_size, cfg.x_min, cfg.x_max)
-
-    x_all, y_all_labels = build_augmented_dataset(
-        x_train,
-        y_train_labels,
-        np.array(substances)[train_index],
-        cfg.n_shift,
-        cfg.n_noise,
-        rng,
-        cfg.shift_samples,
-        cfg.noise_fraction,
-    )
-
-    # The network's initial weights are drawn when the layers are built, and Keras takes
-    # those draws from its own global state, so this is the one setting a run cannot pass
-    # down as an argument. Seeding it here, immediately before the model is built, is what
-    # makes two runs of the same config produce the same weights.
-    set_random_seed(cfg.seed)
-    model = CNN_Model_Liu(num_classes, cfg.input_size)
-    model.summary()
-    plot_model(model, to_file=run_dir / runs.MODEL_PLOT_NAME, show_shapes=True)
-
-    # create a class array of ints, since classes are labelled as string
-    classes_array = np.arange(num_classes)
-    y_all_integers = le.transform(y_all_labels)
-    class_weights = compute_class_weight(class_weight='balanced', classes=classes_array, y=y_all_integers)
-    class_weight_dict = dict(enumerate(class_weights))
-
-    y_all = to_categorical(y_all_integers, num_classes)
-
-    # A fixed number of epochs and no held-out set to stop on: stopping where a validation
-    # loss flattened would let the spectra the accuracy is reported on decide how long the
-    # model trained, so the schedule is the same for every run instead.
-    history = model.fit(
-        x_all, y_all,
-        epochs=cfg.epochs,
-        class_weight=class_weight_dict,
+        spectra_list, headers = load_archive(cfg.dataset, cfg.folders, cfg.file_pattern)
+        spectra_list, headers = select_for_training(
+            spectra_list, headers, cfg.unconfirmed_status, cfg.max_wavenumber
         )
 
-    # What the fitted model scores on the spectra that were held out. This is the
-    # number a report quotes, so it is measured here and written into the run's own
-    # record, where it stays attached to the seed and the data that produced it.
-    test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=0)
-    metrics = {"test_loss": float(test_loss), "test_accuracy": float(test_accuracy)}
-    logger.info("Held-out accuracy: %.4f over %s spectra", test_accuracy, len(y_test))
+        y_data = [mineral(header) for header in headers]
+        substances = [substance(header) for header in headers]
 
-    # one directory per run, so the settings, the seed and the dataset travel with the
-    # model instead of having to be remembered when predicting or when defending a number
-    manifest = runs.save_run(
-        run_dir,
-        config=cfg,
-        model=model,
-        encoder=le,
-        metrics=metrics,
-    )
-    logger.info("Wrote run '%s' to %s", manifest.name, run_dir)
+        train_index, test_index = leave_one_out_split(y_data, rng)
 
-    # The curves are annotated with the score measured above rather than with a second
-    # evaluation, so the figure and the run's record cannot disagree about the same run.
-    show_results(history, metrics, run_dir / runs.TRAINING_CURVES_NAME)
+        # one hot encoding
+        le = LabelEncoder()
+        le.fit(y_data)
+
+        classes = le.classes_
+        num_classes = len(classes)
+
+        y_data = np.array(y_data)
+
+        y_train_labels = y_data[train_index]
+        y_test_labels = y_data[test_index]
+
+        y_test = to_categorical(le.transform(y_test_labels), num_classes)
+
+        spectra_train = [spectra_list[i] for i in train_index]
+        spectra_test = [spectra_list[i] for i in test_index]
+
+        # standardise the training and testing data
+        x_train = standardise_data(spectra_train, cfg.input_size, cfg.x_min, cfg.x_max)
+        x_test = standardise_data(spectra_test, cfg.input_size, cfg.x_min, cfg.x_max)
+
+        x_all, y_all_labels = build_augmented_dataset(
+            x_train,
+            y_train_labels,
+            np.array(substances)[train_index],
+            cfg.n_shift,
+            cfg.n_noise,
+            rng,
+            cfg.shift_samples,
+            cfg.noise_fraction,
+        )
+
+        # The network's initial weights are drawn when the layers are built, and Keras takes
+        # those draws from its own global state, so this is the one setting a run cannot pass
+        # down as an argument. Seeding it here, immediately before the model is built, is what
+        # makes two runs of the same config produce the same weights.
+        set_random_seed(cfg.seed)
+        model = CNN_Model_Liu(num_classes, cfg.input_size)
+        model.summary()
+        plot_model(model, to_file=run_dir / runs.MODEL_PLOT_NAME, show_shapes=True)
+
+        # create a class array of ints, since classes are labelled as string
+        classes_array = np.arange(num_classes)
+        y_all_integers = le.transform(y_all_labels)
+        class_weights = compute_class_weight(class_weight='balanced', classes=classes_array, y=y_all_integers)
+        class_weight_dict = dict(enumerate(class_weights))
+
+        y_all = to_categorical(y_all_integers, num_classes)
+
+        # A fixed number of epochs and no held-out set to stop on: stopping where a validation
+        # loss flattened would let the spectra the accuracy is reported on decide how long the
+        # model trained, so the schedule is the same for every run instead.
+        history = model.fit(
+            x_all, y_all,
+            epochs=cfg.epochs,
+            class_weight=class_weight_dict,
+            )
+
+        # What the fitted model scores on the spectra that were held out. This is the
+        # number a report quotes, so it is measured here and written into the run's own
+        # record, where it stays attached to the seed and the data that produced it.
+        test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=0)
+        metrics = {"test_loss": float(test_loss), "test_accuracy": float(test_accuracy)}
+        logger.info("Held-out accuracy: %.4f over %s spectra", test_accuracy, len(y_test))
+
+        # one directory per run, so the settings, the seed and the dataset travel with the
+        # model instead of having to be remembered when predicting or when defending a number
+        manifest = runs.save_run(
+            run_dir,
+            config=cfg,
+            model=model,
+            encoder=le,
+            metrics=metrics,
+            mlflow_run_id=tracked.run_id,
+        )
+        logger.info("Wrote run '%s' to %s", manifest.name, run_dir)
+
+        # The curves are annotated with the score measured above rather than with a second
+        # evaluation, so the figure and the run's record cannot disagree about the same run.
+        show_results(history, metrics, run_dir / runs.TRAINING_CURVES_NAME)
+
+        # The tracked copy is filled in last, once the run directory holds everything: the
+        # curves and the model diagram exist only now, and the data digests are read out of
+        # the manifest rather than measured a second time.
+        tracked.log_history(history)
+        tracked.log_metrics(metrics)
+        tracked.log_manifest(manifest)
+        tracked.log_files([
+            run_dir / runs.MANIFEST_NAME,
+            run_dir / runs.TRAINING_CURVES_NAME,
+            run_dir / runs.MODEL_PLOT_NAME,
+        ])
 
     return manifest
 
@@ -196,6 +219,12 @@ def parse_args(argv=None):
         default=TrainConfig.seed,
         help="seed for the held-out split, the augmentations and the initial weights.",
     )
+    parser.add_argument(
+        "--track",
+        action=argparse.BooleanOptionalAction,
+        default=TrainConfig.track,
+        help="mirror the run into MLflow when the tracking extra is installed.",
+    )
     return parser.parse_args(argv)
 
 
@@ -220,6 +249,7 @@ def main(argv=None):
         noise_fraction=args.noise_fraction,
         seed=args.seed,
         name=args.name,
+        track=args.track,
     ))
 
 

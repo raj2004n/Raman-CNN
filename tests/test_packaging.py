@@ -59,8 +59,14 @@ def _optional_dependencies():
 
 
 def _allowed_dependencies():
-    """Everything the shipped code may import: the core list plus the ``web`` extra."""
-    return set(_declared_dependencies()) | set(_optional_dependencies()["web"])
+    """Everything the shipped code may import: the core list plus the extras it reaches for.
+
+    Only the extras the shipped code actually uses are named here. ``notebooks`` is left
+    out deliberately, since it holds torch for a notebook that is not part of the
+    framework, and naming it would let an import of it under ``src/`` go unnoticed.
+    """
+    extras = _optional_dependencies()
+    return set(_declared_dependencies()) | set(extras["web"]) | set(extras["tracking"])
 
 
 def _imported_distributions(root):
@@ -136,3 +142,9 @@ def test_torch_is_not_a_core_dependency():
     """One notebook imports torch; the framework does not. It belongs in an extra."""
     assert "torch" not in _declared_dependencies()
     assert "torch" in _optional_dependencies()["notebooks"]
+
+
+def test_mlflow_is_not_a_core_dependency():
+    """Training imports mlflow; a run records the core list, which a tracker is not part of."""
+    assert "mlflow" not in _declared_dependencies()
+    assert "mlflow" in _optional_dependencies()["tracking"]

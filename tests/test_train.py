@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+from contextlib import contextmanager
 from dataclasses import replace
 
 import numpy as np
@@ -60,6 +61,7 @@ def test_the_command_line_defaults_are_the_config_defaults():
     assert args.noise_fraction == TrainConfig.noise_fraction
     assert args.seed == TrainConfig.seed
     assert args.name is None
+    assert args.track == TrainConfig.track
 
 
 def test_the_command_line_can_over_rule_every_default():
@@ -69,7 +71,7 @@ def test_the_command_line_can_over_rule_every_default():
          "--input-size", "1200", "--x-min", "100", "--x-max", "900",
          "--epochs", "5", "--n-shift", "0", "--n-noise", "0",
          "--shift-samples", "4", "--noise-fraction", "0.05", "--seed", "4",
-         "--name", "trial"]
+         "--name", "trial", "--no-track"]
     )
 
     assert args.dataset == OTHER_DATASET
@@ -80,6 +82,7 @@ def test_the_command_line_can_over_rule_every_default():
     assert (args.shift_samples, args.noise_fraction) == (4, 0.05)
     assert args.seed == 4
     assert args.name == "trial"
+    assert args.track is False
 
 
 class _FakeModel:
@@ -188,6 +191,33 @@ def training(monkeypatch):
     monkeypatch.setattr(
         train_module.runs, "run_directory", lambda name, root=None: recorded["run_dir"]
     )
+
+    class _FakeTracked:
+        """Stands in for the tracked run: records what was logged to it."""
+
+        def __init__(self):
+            self.run_id = "mlflow-run-1"
+            self.logged = {}
+
+        def log_history(self, history):
+            self.logged["history"] = history
+
+        def log_metrics(self, metrics):
+            self.logged["metrics"] = metrics
+
+        def log_manifest(self, manifest):
+            self.logged["manifest"] = manifest
+
+        def log_files(self, paths):
+            self.logged["files"] = list(paths)
+
+    @contextmanager
+    def fake_tracking_run(cfg, run_name, enabled=True, root=None):
+        recorded["tracking"] = {"cfg": cfg, "run_name": run_name, "enabled": enabled}
+        recorded["tracked"] = _FakeTracked()
+        yield recorded["tracked"]
+
+    monkeypatch.setattr(train_module.tracking, "run", fake_tracking_run)
     return recorded
 
 
@@ -256,6 +286,9 @@ def test_a_run_records_the_axis_and_length_it_trained_on(training):
     assert (saved["config"].x_min, saved["config"].x_max) == OTHER_RANGE
     assert saved["metrics"] == {"test_loss": 0.25, "test_accuracy": 0.75}, (
         "the score has to be measured on the held-out spectra and travel with the run"
+    )
+    assert saved["mlflow_run_id"] == "mlflow-run-1", (
+        "the record has to name the tracked run, so the two are findable from each other"
     )
     assert manifest is not None, "the manifest of the run is what train returns"
 
@@ -327,3 +360,18 @@ def test_the_framework_seed_is_the_config_seed(training):
     train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", seed=4))
 
     assert training["seeds"] == [4]
+
+
+def test_the_run_is_mirrored_into_mlflow_under_its_own_name(training):
+    """The tracked copy is named after the run directory, so one search finds the other."""
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+
+    assert training["tracking"]["run_name"] == "trial"
+    assert training["tracked"].logged["metrics"] == {"test_loss": 0.25, "test_accuracy": 0.75}
+
+
+def test_the_config_decides_whether_a_run_is_tracked(training):
+    """A run told not to track still writes its directory, and asks for no tracked run."""
+    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", track=False))
+
+    assert training["tracking"]["enabled"] is False

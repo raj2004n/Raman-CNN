@@ -54,7 +54,8 @@ Raman surface mapping produces large volumes of spectral data - hundreds to thou
 │   ├── weights/           # Saved model weights
 │   ├── encoders/          # Label encoders for compound classes
 │   ├── metadata/          # Wavenumber range files
-│   └── runs/<name>/       # One directory per trained run: model, encoder, run.json
+│   ├── runs/<name>/       # One directory per trained run: model, encoder, run.json
+│   └── mlruns/            # MLflow's file store, when runs are tracked
 ├── images/                # Figures used by this README
 ├── notebooks/             # Exploratory scripts and examples
 ├── patches/               # Fixes for the two unmaintained dependencies, as diffs
@@ -101,6 +102,24 @@ both extras:
 The `[notebooks]` extra adds torch, which one notebook needs and the framework itself does
 not. The web server is kept out of the core dependencies on purpose: a trained run records
 the core list among its facts, and a model was not trained against a web server.
+
+The `[tracking]` extra adds MLflow, which mirrors a training run into a searchable store:
+
+```bash
+.venv/bin/pip install -e '.[dev,tracking]'
+```
+
+It is an extra for the same reason as the web server, and it is the larger of the two: it
+pulls a server stack of its own. Without it, and without `MLFLOW_TRACKING_URI` set to point
+at a server, tracking is a file store under `artifacts/mlruns`, which needs nothing running.
+Training says so and continues untracked when the extra is not installed, since the run
+directory it writes is the record either way.
+
+Installing the extra also holds pandas below 3 and protobuf below 7, which is MLflow's own
+cap on them and not a choice made here. Both are below what the core environment pins, so
+the extra is deliberately left out of `requirements.txt`, whose pins describe the
+environment the browser interface was verified in; a tracked environment resolves those two
+a little lower than the pinned file says.
 
 Training calls `keras.utils.plot_model`, which shells out to Graphviz's `dot` binary, so
 that has to be on the system as well as the `pydot` package pip installs:
@@ -230,6 +249,7 @@ Key libraries used:
 - [scikit-learn](https://scikit-learn.org/) - PCA, StandardScaler
 - [PySptools](https://pysptools.sourceforge.io/) - NWHFC virtual dimensionality
 - [Keras](https://keras.io/) - CNN implementation
+- [MLflow](https://mlflow.org/) - run tracking, from the optional `[tracking]` extra
 - [NumPy](https://numpy.org/) - numerical operations
 
 See `pyproject.toml` for the declared dependencies and `requirements.txt` for the pinned

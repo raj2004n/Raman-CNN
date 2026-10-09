@@ -16,6 +16,10 @@ A manifest also carries what a *replay* needs: the seed, the dataset it was trai
 and digests of that dataset's contents and of the order its files were read in, and the
 versions of the packages that ran it. A reported accuracy is only defensible from the
 run that produced it, and these are the facts that describe that run.
+
+A run may also be mirrored into MLflow, which is a second copy of the same facts in a
+form that can be searched. The manifest records the MLflow run's id when that happened, so
+the directory and the tracked run can be found from each other.
 """
 
 from __future__ import annotations
@@ -195,6 +199,9 @@ class RunManifest:
             train and test split was taken in.
         package_versions: The versions the run was trained with, from
             ``package_versions``.
+        mlflow_run_id: The MLflow run this one was mirrored to, when tracking was on. It
+            is what makes the directory findable from the tracked run and the tracked run
+            findable from the directory. None when the run was not tracked.
         metrics: What the fitted model scored, from ``model.evaluate`` on the held-out
             spectra.
         config: The training config as it was passed, so the epoch cap and the
@@ -213,6 +220,7 @@ class RunManifest:
     dataset_hash: str | None = None
     dataset_order: str | None = None
     package_versions: dict = field(default_factory=dict)
+    mlflow_run_id: str | None = None
     metrics: dict = field(default_factory=dict)
     config: dict = field(default_factory=dict)
 
@@ -357,7 +365,7 @@ def check_axis_covers_training_range(manifest, spectral_axis):
         )
 
 
-def save_run(directory, config, model, encoder, metrics=None):
+def save_run(directory, config, model, encoder, metrics=None, mlflow_run_id=None):
     """Writes a trained model and everything needed to use and to re-run it into one directory.
 
     Args:
@@ -372,6 +380,9 @@ def save_run(directory, config, model, encoder, metrics=None):
         encoder: The fitted ``LabelEncoder`` that maps predictions back to minerals.
         metrics (dict, optional): What the fitted model scored, usually the loss and
             accuracy from ``model.evaluate`` on the held-out spectra. Recorded as given.
+        mlflow_run_id (str, optional): The MLflow run this one was mirrored to, when
+            tracking was on. None records a run that was not tracked, which is also what
+            a manifest written before the field existed reads as.
 
     Returns:
         RunManifest: What was written, for the caller to report.
@@ -399,6 +410,7 @@ def save_run(directory, config, model, encoder, metrics=None):
         dataset_hash=hash_dataset(config.dataset, files),
         dataset_order=dataset_order_digest(config.dataset, files),
         package_versions=package_versions(),
+        mlflow_run_id=mlflow_run_id,
         metrics=dict(metrics or {}),
         config=asdict(config),
     )

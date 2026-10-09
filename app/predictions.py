@@ -55,6 +55,7 @@ FACT_READERS = (
     ("metrics", lambda manifest: _metrics(manifest.metrics)),
     ("dataset", lambda manifest: _dataset(manifest)),
     ("seed", lambda manifest: None if manifest.seed is None else str(manifest.seed)),
+    ("tracked", lambda manifest: manifest.mlflow_run_id),
 )
 
 

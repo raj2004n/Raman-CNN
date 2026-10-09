@@ -8,10 +8,33 @@ config names and the export pattern it selects, not the whole archive root.
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+from src.config import TrainConfig
 from src.cnn import runs
+
+
+class _Model:
+    """Stands in for a trained model: saving a run only asks it to write itself."""
+
+    def save(self, path):
+        Path(path).write_bytes(b"weights")
+
+
+class _Encoder:
+    """Stands in for the fitted label encoder: saving a run reads only its classes."""
+
+    classes_ = ["calcite", "quartz"]
+
+
+def _config(root):
+    """A config naming the fixture root, so the run's digests are taken over written files."""
+    return replace(TrainConfig(), dataset=str(root), folders=("excellent_unoriented",))
 
 
 def _write(root, folder, name, value=1.0):
@@ -91,3 +114,31 @@ def test_the_order_digest_separates_the_folders(tmp_path):
     )
 
     assert runs.dataset_order_digest(tmp_path, one_folder) != runs.dataset_order_digest(tmp_path, both_folders)
+
+
+def test_a_run_records_the_mlflow_run_it_was_mirrored_to(tmp_path):
+    """The manifest names the tracked run, which is what ties the two records together."""
+    _write(tmp_path, "excellent_unoriented", "a__Raman_Data_RAW__532.txt")
+
+    manifest = runs.save_run(
+        tmp_path / "run_a",
+        config=_config(tmp_path),
+        model=_Model(),
+        encoder=_Encoder(),
+        metrics={"test_loss": 1.0},
+        mlflow_run_id="mlflow-run-1",
+    )
+
+    assert manifest.mlflow_run_id == "mlflow-run-1"
+    written = runs.RunManifest.from_json((tmp_path / "run_a" / runs.MANIFEST_NAME).read_text())
+    assert written.mlflow_run_id == "mlflow-run-1"
+
+
+def test_a_manifest_written_before_tracking_reads_as_untracked():
+    """The field has a default, so a run.json from before it existed still loads."""
+    manifest = runs.RunManifest.from_json(json.dumps({
+        "name": "run_a", "created": "2026-01-01T00:00:00", "input_size": 100,
+        "num_classes": 2, "x_min": 0.0, "x_max": 10.0,
+    }))
+
+    assert manifest.mlflow_run_id is None

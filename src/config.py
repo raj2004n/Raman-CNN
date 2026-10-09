@@ -133,6 +133,10 @@ class TrainConfig:
     weights, so a run is repeatable from the config alone. The default is a fixed
     number rather than None, because a training run with no seed cannot be replayed and
     the record of it would say nothing.
+
+    ``track`` decides whether the run is also mirrored into MLflow. The run directory is
+    written either way, so this only chooses whether a searchable copy of the same facts
+    is kept; it does nothing when the tracking extra is not installed.
     """
 
     dataset: str = "~/Desktop/raman_data"
@@ -150,4 +154,5 @@ class TrainConfig:
     noise_fraction: float = 0.02
     seed: int = PROJECT_SEED
     name: str | None = None
+    track: bool = True
 
