@@ -108,6 +108,26 @@ class TrainConfig:
     now, and the command line reads its defaults from them, so the two cannot drift
     apart: ``--input-size`` with no argument offers ``input_size``.
 
+    ``dataset`` is the root the archive was unpacked into and ``folders`` the quality
+    tiers a run reads from it, so one run can train on the tiers whose identification
+    is trusted without editing the loader. ``file_pattern`` selects the export to read:
+    every measurement is written twice, a RAW export and a Processed one, and reading
+    the RAW pair of a folder keeps each measurement in the set once.
+
+    ``input_size``, ``x_min`` and ``x_max`` are the shared axis every spectrum is
+    resampled onto before the model reads it. The defaults are the axis the archive
+    needs: the lowest wavenumber any kept spectrum reaches, up to the highest, stepped
+    by 0.200 cm⁻¹. A run records them, because a prediction has to rebuild the same
+    axis. ``max_wavenumber`` drops the few spectra that end on overtone bands far above
+    the rest, which would otherwise stretch that axis for every spectrum.
+
+    ``epochs`` is the whole training schedule: the fit runs it in full and nothing
+    reads a held-out loss to stop early, so the test spectra score the finished model
+    and never decide how long it trains. ``n_shift`` and ``n_noise`` are how many
+    shifted and noisy copies each measured spectrum contributes, ``shift_samples`` how
+    far a shift may move in grid points, and ``noise_fraction`` the size of the noise
+    relative to the intensity at each wavenumber.
+
     ``seed`` is the single seed a run draws from. It fixes which spectrum of each class
     is held out, the augmentations applied to the rest, and the network's initial
     weights, so a run is repeatable from the config alone. The default is a fixed
@@ -115,14 +135,19 @@ class TrainConfig:
     the record of it would say nothing.
     """
 
-    dataset: str = "~/Code/Data_SH/poor_unoriented"
-    input_size: int = 2000
-    x_min: float = 313.3
-    x_max: float = 1028.4
-    epochs: int = 500
-    patience: int = 20
+    dataset: str = "~/Desktop/raman_data"
+    folders: tuple[str, ...] = ("excellent_unoriented", "fair_unoriented")
+    file_pattern: str = "*Raman_Data_RAW*.txt"
+    unconfirmed_status: str = "The identification of this mineral is not yet confirmed"
+    max_wavenumber: float = 1600.0
+    input_size: int = 7722
+    x_min: float = 26.288
+    x_max: float = 1570.488
+    epochs: int = 50
     n_shift: int = 1
     n_noise: int = 1
+    shift_samples: int = 25
+    noise_fraction: float = 0.02
     seed: int = PROJECT_SEED
     name: str | None = None
 

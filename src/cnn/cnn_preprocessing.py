@@ -4,24 +4,28 @@ from collections import defaultdict
 import numpy as np
 from scipy.interpolate import interp1d
 
+from src.config import TrainConfig
+
 logger = logging.getLogger(__name__)
 
-def standardise_data(spectra_list, target_length, x_min=0, x_max=1400):
+def standardise_data(spectra_list, target_length, x_min, x_max):
     """Puts every spectrum on one shared wavenumber axis, ready for the model.
 
     The model reads a fixed number of points, so each spectrum is interpolated onto
-    ``target_length`` points spread evenly over the training range. A point outside the
-    spectrum's own range reads as zero rather than raising, since the spectra of one
-    dataset do not all cover the same wavenumbers at the ends. Each spectrum is then
-    clipped at zero and scaled to a peak of one, so that brightness of the sample does
-    not decide what the model sees.
+    ``target_length`` points spread evenly between ``x_min`` and ``x_max``. A point
+    outside the spectrum's own range reads as zero rather than raising, since the spectra
+    of one dataset do not all cover the same wavenumbers at the ends. Each spectrum is
+    then clipped at zero and scaled to a peak of one, so that brightness of the sample
+    does not decide what the model sees.
+
+    The ends of the axis are arguments rather than defaults, because an axis that does not
+    match the one a model was trained on builds a spectrum the model has never seen.
 
     Args:
         spectra_list (Sequence): The spectra to standardise, each with ``spectral_axis``
             and ``spectral_data``.
         target_length (int): The number of points the model takes as input.
-        x_min, x_max (float): The ends of the shared axis, in cm⁻¹. Defaults match the
-            range the model is trained over.
+        x_min, x_max (float): The ends of the shared axis, in cm⁻¹.
 
     Returns:
         np.ndarray: The spectra, shaped (spectra, target_length, 1). The trailing axis of
@@ -47,22 +51,26 @@ def standardise_data(spectra_list, target_length, x_min=0, x_max=1400):
     # returns shape (target_length, 1)
     return np.array(standardised_data)
 
-def augment_shift(spectrum, rng):
+def augment_shift(spectrum, rng, max_shift=TrainConfig.shift_samples):
     """A copy of the spectrum moved along the axis by a random number of points.
+
+    The move stands in for the small calibration drift a spectrometer shows between runs.
+    Where the move opens a gap the spectrum is padded with zeros, which is the same
+    padding the shared axis uses outside a spectrum's own range.
 
     Args:
         spectrum: One standardised spectrum, shaped (points, 1).
         rng (np.random.Generator): The run's generator. Passed in rather than drawn from
             ``np.random`` so that a run's augmentations depend on its seed and on nothing
             else that happens to be drawing from the global generator.
+        max_shift (int): The largest move, in grid points, either way.
     """
     intensity = spectrum[:, 0].copy() # again, the shape is (target_length, 1)
 
-    # generate some random shift integer val between -5 and 5
-    shift = rng.integers(-5, 6)
-    # shifts = 0 do nothing
+    # draw the move, redrawing a zero which would only duplicate the original
+    shift = int(rng.integers(-max_shift, max_shift + 1))
     while shift == 0:
-        shift = rng.integers(-5, 6)
+        shift = int(rng.integers(-max_shift, max_shift + 1))
 
     # use numpy roll to shift for its quickness
     intensity = np.roll(intensity, shift)
@@ -76,23 +84,36 @@ def augment_shift(spectrum, rng):
     spectrum = intensity.reshape(-1, 1)
     return spectrum
 
-def augment_noise(spectrum, rng):
-    """A copy of the spectrum with noise added in proportion to its own intensity."""
-    intensity = spectrum[:, 0].copy()
-    noise = rng.normal(0, 0.1 * np.abs(intensity))
+def augment_noise(spectrum, rng, fraction=TrainConfig.noise_fraction):
+    """A copy of the spectrum with noise added in proportion to its own intensity.
 
-    # clip to stay bounded between 0 and inf
-    intensity = np.clip(intensity + noise, 0, None)
-    # normalise
-    intensity /= (intensity.max() + 1e-8)
-    # reshape to fit CNN model's req
-    spectrum = intensity.reshape(-1, 1)
+    The noise is written against the intensity at each wavenumber, so a band is disturbed
+    by the same fraction of itself wherever it sits. The copy is not rescaled after the
+    noise: the measured spectrum already peaks at one, and dividing again would undo part
+    of the very perturbation the copy exists to carry.
+
+    Args:
+        spectrum: One standardised spectrum, shaped (points, 1).
+        rng (np.random.Generator): The run's generator, as in ``augment_shift``.
+        fraction (float): The standard deviation of the noise as a fraction of the
+            intensity it is added to.
+    """
+    intensity = spectrum[:, 0].copy()
+    noise = rng.normal(0, fraction * np.abs(intensity))
+
+    # clip to stay bounded between 0 and inf, then reshape to fit CNN model's req
+    spectrum = np.clip(intensity + noise, 0, None).reshape(-1, 1)
     return spectrum
 
-def augment_linear_combinations(spectra_for_class, rng):
-    """Every pair of spectra in a class mixed by a random coefficient."""
+def augment_linear_combinations(spectra_for_substance, rng):
+    """Every pair of spectra of one substance mixed by a random coefficient.
+
+    Only spectra of one substance are paired: two spectra whose bands sit in the same
+    place mix into a spectrum that still looks like that substance, while two unrelated
+    minerals mix into a shape belonging to neither.
+    """
     augmented = []
-    n = len(spectra_for_class)
+    n = len(spectra_for_substance)
     if n < 2:
         return augmented
 
@@ -101,19 +122,33 @@ def augment_linear_combinations(spectra_for_class, rng):
         for j in range(i + 1, n):
             coeff = rng.uniform(0, 1)
             combined_intensity = (
-                coeff * spectra_for_class[i][:, 0] +
-                (1 - coeff) * spectra_for_class[j][:, 0]
+                coeff * spectra_for_substance[i][:, 0] +
+                (1 - coeff) * spectra_for_substance[j][:, 0]
             )
             combined_intensity /= (combined_intensity.max() + 1e-8)
             augmented.append(combined_intensity.reshape(-1, 1))
     return augmented
 
-def build_augmented_dataset(x_train, y_train_labels, n_shift, n_noise, rng):
+def build_augmented_dataset(
+    x_train, y_train_labels, substances, n_shift, n_noise, rng,
+    max_shift=TrainConfig.shift_samples, noise_fraction=TrainConfig.noise_fraction,
+):
     """The originals plus their augmented copies, and their labels.
 
     Augmentation is applied to the originals only, never to an augmented spectrum, so a
-    run's augmented set is ``n_shift + n_noise`` copies plus one combination per pair of
-    spectra within a class.
+    run's augmented set is ``n_shift + n_noise`` copies per spectrum plus one combination
+    per pair of spectra of the same substance.
+
+    Args:
+        x_train (Sequence): The standardised training spectra.
+        y_train_labels (Sequence): The class label of each training spectrum.
+        substances (Sequence): The substance of each training spectrum. A pair is mixed
+            only when the two agree on it, so it is not the class alone.
+        n_shift, n_noise (int): How many shifted and noisy copies each spectrum yields.
+        rng (np.random.Generator): The run's generator, as in ``augment_shift``.
+        max_shift (int): The largest move a shift copy may take, in grid points.
+        noise_fraction (float): The size of a noise copy's noise, as a fraction of the
+            intensity it is added to.
     """
 
     original_x  = list(x_train)
@@ -121,34 +156,30 @@ def build_augmented_dataset(x_train, y_train_labels, n_shift, n_noise, rng):
     augmented_x = []
     augmented_y = []
 
-    # collect the spectras grouped by classes
-    # running hash map appraoch
-    class_spectra = {}
     for spectrum, label in zip(x_train, y_train_labels):
-        if label not in class_spectra:
-            class_spectra[label] = []
-        class_spectra[label].append(spectrum)
 
-    for label, spectra_list in class_spectra.items():
-
-        for spectrum in spectra_list:
-
-            # shift augmentation on originals only
-            for _ in range(n_shift):
-                augmented_x.append(augment_shift(spectrum, rng))
-                augmented_y.append(label)
-
-            # noise augmentation on originals only
-            for _ in range(n_noise):
-                augmented_x.append(augment_noise(spectrum, rng))
-                augmented_y.append(label)
-
-        # augment by linear combinations
-        combos = augment_linear_combinations(spectra_list, rng)
-        for combo in combos:
-            augmented_x.append(combo)
+        # shift augmentation on originals only
+        for _ in range(n_shift):
+            augmented_x.append(augment_shift(spectrum, rng, max_shift))
             augmented_y.append(label)
 
+        # noise augmentation on originals only
+        for _ in range(n_noise):
+            augmented_x.append(augment_noise(spectrum, rng, noise_fraction))
+            augmented_y.append(label)
+
+    # combinations within a substance, over the spectra that share one
+    indices_by_substance = defaultdict(list)
+    for index, name in enumerate(substances):
+        indices_by_substance[name].append(index)
+
+    for indices in indices_by_substance.values():
+        combos = augment_linear_combinations([x_train[i] for i in indices], rng)
+        for combo in combos:
+            augmented_x.append(combo)
+            # every spectrum of a substance carries the same mineral, so the first
+            # stands in for the label of the mixture
+            augmented_y.append(y_train_labels[indices[0]])
 
     # originals + augmented, never augmenting augmented data
     x_all = np.array(original_x + augmented_x)
@@ -157,7 +188,7 @@ def build_augmented_dataset(x_train, y_train_labels, n_shift, n_noise, rng):
     logger.info("Original samples:            %s", len(original_x))
     logger.info("Shift augmented:             %s", n_shift * len(x_train))
     logger.info("Noise augmented:             %s", n_noise * len(x_train))
-    logger.info("Linear combinations:         %s", len(augmented_x) - n_shift * len(x_train) - n_noise * len(x_train))
+    logger.info("Linear combinations:         %s", len(augmented_x) - (n_shift + n_noise) * len(x_train))
     logger.info("Total augmented samples:     %s", len(augmented_x))
     logger.info("Total samples:               %s", len(x_all))
     logger.info("Augmentation multiplier:     %.1fx", len(x_all) / len(original_x))

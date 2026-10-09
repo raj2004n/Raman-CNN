@@ -45,10 +45,14 @@ def _augmented(seed, n_shift=2, n_noise=2):
 
     The spectra are the same for every seed, so anything that differs between two calls
     of this came from the augmentation rather than from which spectra were augmented.
+    Each class is one substance here, which is the case where a class and a substance
+    group the same way.
     """
     labels = np.array(["quartz"] * 3 + ["calcite"] * 3)
     x = np.array([_spectrum(offset=i * 0.1) for i in range(len(labels))])
-    return pre.build_augmented_dataset(x, labels, n_shift, n_noise, np.random.default_rng(seed))
+    return pre.build_augmented_dataset(
+        x, labels, labels, n_shift, n_noise, np.random.default_rng(seed)
+    )
 
 
 def test_the_split_is_the_same_for_the_same_seed():
@@ -106,12 +110,36 @@ def test_the_shifted_spectrum_is_never_the_unshifted_one():
         assert not np.array_equal(pre.augment_shift(spectrum, np.random.default_rng(_)), spectrum)
 
 
+def test_the_shift_stays_within_the_distance_it_is_given():
+    """The move is the configured one, in grid points, either way of the band."""
+    spectrum = np.zeros((100, 1))
+    spectrum[50, 0] = 1.0
+
+    for seed in range(20):
+        moved = pre.augment_shift(spectrum, np.random.default_rng(seed), max_shift=3)
+        assert np.flatnonzero(moved[:, 0]).item() in range(47, 54)
+
+
+def test_the_noise_copy_is_not_rescaled_after_the_noise():
+    """The copy carries the measured spectrum's scale, so only the noise moves it.
+
+    Rescaling the copy would divide out part of the perturbation the copy exists to
+    carry, which is why the noise is added and nothing is done after it.
+    """
+    spectrum = np.ones((8, 1))
+    noise = np.random.default_rng(5).normal(0, 0.02 * spectrum[:, 0])
+
+    copy = pre.augment_noise(spectrum, np.random.default_rng(5))
+
+    assert np.allclose(copy[:, 0], np.clip(spectrum[:, 0] + noise, 0, None))
+
+
 def test_the_augmented_set_is_the_originals_plus_the_copies():
     """Two shifts and one noise per original, plus one combination per pair in a class."""
     labels = np.array(["quartz"] * 3)
     x = np.array([_spectrum(offset=i * 0.1) for i in range(3)])
 
-    x_all, y_all = pre.build_augmented_dataset(x, labels, 2, 1, np.random.default_rng(3))
+    x_all, y_all = pre.build_augmented_dataset(x, labels, labels, 2, 1, np.random.default_rng(3))
 
     combinations = 3  # 3 choose 2
     assert len(x_all) == 3 + (2 + 1) * 3 + combinations
@@ -119,10 +147,26 @@ def test_the_augmented_set_is_the_originals_plus_the_copies():
     assert np.array_equal(x_all[:3], x), "the originals come first, unaugmented"
 
 
+def test_combinations_are_drawn_within_a_substance_not_the_whole_class():
+    """Two spectra of one mineral at different laser wavelengths share no bands to mix.
+
+    Quartz at 532 nm and quartz at 780 nm are the same class but sit on different bands,
+    so a mixture of the two belongs to neither substance and must not be made.
+    """
+    labels = np.array(["quartz"] * 4)
+    substances = np.array(["quartz @ 532 nm", "quartz @ 532 nm", "quartz @ 780 nm", "quartz @ 780 nm"])
+    x = np.array([_spectrum(offset=i * 0.1) for i in range(4)])
+
+    x_all, _ = pre.build_augmented_dataset(x, labels, substances, 0, 0, np.random.default_rng(3))
+
+    assert len(x_all) == 4 + 2, "one combination per pair within a substance, so two"
+
+
 def test_a_class_with_one_spectrum_gets_no_combinations():
     """There is no pair to combine, and a combination of a spectrum with itself is not augmentation."""
     x_all, _ = pre.build_augmented_dataset(
-        np.array([_spectrum()]), np.array(["quartz"]), 1, 0, np.random.default_rng(3)
+        np.array([_spectrum()]), np.array(["quartz"]), np.array(["quartz @ 532 nm"]), 1, 0,
+        np.random.default_rng(3),
     )
 
     assert len(x_all) == 2, "the original and its one shifted copy"

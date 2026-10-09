@@ -15,12 +15,29 @@ import matplotlib.pyplot as plt
 logger = logging.getLogger(__name__)
 
 
+def _curve(axis, history, training_key, validation_key, title, ylabel):
+    """Draws one training curve, with the matching validation curve when the fit made one.
+
+    A run trains for a fixed number of epochs with no held-out set to stop on, so the
+    history usually holds training curves only; a fit that was given validation data
+    still gets its second curve drawn.
+    """
+    axis.plot(history.history[training_key], label='training')
+    if validation_key in history.history:
+        axis.plot(history.history[validation_key], label='validation')
+    axis.set_title(title)
+    axis.set_xlabel('Epoch')
+    axis.set_ylabel(ylabel)
+    axis.legend(loc='best')
+
+
 def show_results(history, metrics, save_path):
     """Writes the accuracy and loss curves to ``save_path`` and shows them.
 
     Args:
         history: What ``model.fit`` returned, whose ``history`` mapping holds one entry
-            per epoch for 'accuracy', 'val_accuracy', 'loss' and 'val_loss'.
+            per epoch for 'accuracy' and 'loss', and for 'val_accuracy' and 'val_loss'
+            only when the fit was given validation data.
         metrics (dict): The scores the run was measured at, keyed 'test_loss' and
             'test_accuracy'. These are the numbers the run's record carries.
         save_path: Where to write the figure.
@@ -30,21 +47,8 @@ def show_results(history, metrics, save_path):
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
 
-    # Accuracy plot
-    ax1.plot(history.history['accuracy'], label='training')
-    ax1.plot(history.history['val_accuracy'], label='validation')
-    ax1.set_title('Model Accuracy')
-    ax1.set_xlabel('Epoch')
-    ax1.set_ylabel('Accuracy')
-    ax1.legend(loc='best')
-
-    # Loss plot
-    ax2.plot(history.history['loss'], label='training')
-    ax2.plot(history.history['val_loss'], label='validation')
-    ax2.set_title('Model Loss')
-    ax2.set_xlabel('Epoch')
-    ax2.set_ylabel('Loss')
-    ax2.legend(loc='best')
+    _curve(ax1, history, 'accuracy', 'val_accuracy', 'Model Accuracy', 'Accuracy')
+    _curve(ax2, history, 'loss', 'val_loss', 'Model Loss', 'Loss')
 
     plt.tight_layout()
     plt.savefig(save_path, dpi=150, bbox_inches='tight')

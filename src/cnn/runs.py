@@ -20,7 +20,6 @@ run that produced it, and these are the facts that describe that run.
 
 from __future__ import annotations
 
-import glob
 import hashlib
 import json
 import pickle
@@ -89,61 +88,92 @@ def package_versions(names=RECORDED_PACKAGES):
     return versions
 
 
-def hash_dataset(path, chunk_bytes=HASH_CHUNK_BYTES):
-    """A digest of a directory's contents, so the data behind a number can be identified.
+def dataset_files(root, folders, pattern):
+    """The spectra files a run reads, in the order the loader reads them.
 
-    Each file is digested over its bytes, the per-file digests are listed in sorted path
-    order, and that list is digested again. Contents only: copying the directory
-    elsewhere, moving it, or touching a file's modification time leaves the digest alone,
-    while editing, adding or removing a spectrum changes it.
+    The loader walks the folders in the order the config names them and the files of each
+    folder in name order, so this list is what the train and test index arrays are
+    positions in. A digest of it therefore says which order a run saw.
 
     Args:
-        path (str | Path): The dataset directory.
+        root (str | Path): The directory the archive was unpacked into.
+        folders (Sequence[str]): The subdirectories the run reads.
+        pattern (str): The glob the export file names match.
+
+    Returns:
+        list[Path]: The matching files, folder by folder.
+
+    Raises:
+        FileNotFoundError: The root is not a directory, which would otherwise be recorded
+            as a run over no data.
+    """
+    root = Path(root).expanduser()
+    if not root.is_dir():
+        raise FileNotFoundError(f"{root} is not a directory, so there is no dataset to digest")
+
+    files = []
+    for folder in folders:
+        files.extend(sorted(entry for entry in (root / folder).glob(pattern) if entry.is_file()))
+    return files
+
+
+def hash_dataset(root, files, chunk_bytes=HASH_CHUNK_BYTES):
+    """A digest of the spectra files' contents, so the data behind a number can be identified.
+
+    Each file is digested over its bytes, the per-file digests are listed in sorted path
+    order, and that list is digested again. Each line names the file by its path under the
+    root, so two folders holding a file of the same name are two entries rather than one.
+    Contents only: copying the root elsewhere, moving it, or touching a file's modification
+    time leaves the digest alone, while editing, adding or removing a spectrum changes it.
+
+    Args:
+        root (str | Path): The directory the file paths are read against.
+        files (Sequence[str | Path]): The files to digest.
         chunk_bytes (int): Read size per file.
 
     Returns:
         str: ``"sha256:<hex>"``.
 
     Raises:
-        FileNotFoundError: The directory does not exist, which would otherwise be
-            recorded as the digest of an empty dataset.
+        FileNotFoundError: No files were given, which would otherwise be recorded as the
+            digest of an empty dataset.
     """
-    directory = Path(path).expanduser()
-    if not directory.is_dir():
-        raise FileNotFoundError(f"{directory} is not a directory, so there is no dataset to digest")
+    root = Path(root).expanduser()
+    if not files:
+        raise FileNotFoundError(f"no spectra match under {root}, so there is no dataset to digest")
 
     digests = []
-    for file in sorted(entry for entry in directory.rglob("*") if entry.is_file()):
+    for file in sorted(Path(file) for file in files):
         digest = hashlib.sha256()
         with open(file, "rb") as handle:
             for chunk in iter(lambda: handle.read(chunk_bytes), b""):
                 digest.update(chunk)
-        digests.append(f"{digest.hexdigest()}  {file.relative_to(directory).as_posix()}")
+        digests.append(f"{digest.hexdigest()}  {file.relative_to(root).as_posix()}")
 
     return "sha256:" + hashlib.sha256("\n".join(digests).encode("utf-8")).hexdigest()
 
 
-def dataset_order_digest(path):
-    """A digest of the dataset file names in the order the loader reads them.
+def dataset_order_digest(root, files):
+    """A digest of the spectra file names in the order the loader reads them.
 
-    ``load_CNN_data`` hands the spectra to training in the order ``ramanspy`` walks the
-    directory, and the train and test index arrays are positions in that order. That
-    order comes from ``glob``, so it is stable for a directory nobody touches and can
-    differ for a fresh copy of the same data. This digest records which order a run saw,
-    so a replay that would split the spectra a different way is detectable rather than
-    silent.
+    ``load_archive`` hands the spectra to training in the order it walks the folders, and
+    the train and test index arrays are positions in that order. That order comes from
+    ``glob``, so it is stable for a directory nobody touches and can differ for a fresh
+    copy of the same data. This digest records which order a run saw, so a replay that
+    would split the spectra a different way is detectable rather than silent.
 
-    The glob here is the one the loader makes, with the same pattern and the same
-    directory, so the two see the names in the same order.
+    A name is recorded with its folder, since the same export name can appear in more than
+    one folder.
 
     Args:
-        path (str | Path): The dataset directory.
+        root (str | Path): The directory the file paths are read against.
+        files (Sequence[str | Path]): The files, in the order the loader reads them.
 
     Returns:
-        str: ``"sha256:<hex>"`` over the file names, in order.
+        str: ``"sha256:<hex>"`` over the file paths, in the order given.
     """
-    directory = Path(path).expanduser()
-    names = [Path(name).name for name in glob.glob(f"{directory}/*.txt")]
+    root = Path(root).expanduser()
+    names = [Path(file).relative_to(root).as_posix() for file in files]
     return "sha256:" + hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 
 
@@ -160,8 +190,8 @@ class RunManifest:
             one was recorded.
         dataset: The dataset path as it was given, unexpanded, so it reads the way the
             command line that produced it did.
-        dataset_hash: ``hash_dataset`` of that directory.
-        dataset_order: ``dataset_order_digest`` of it, which is what pins the order the
+        dataset_hash: ``hash_dataset`` of the spectra files the run read.
+        dataset_order: ``dataset_order_digest`` of them, which is what pins the order the
             train and test split was taken in.
         package_versions: The versions the run was trained with, from
             ``package_versions``.
@@ -354,6 +384,8 @@ def save_run(directory, config, model, encoder, metrics=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
 
+    files = dataset_files(config.dataset, config.folders, config.file_pattern)
+
     manifest = RunManifest(
         name=directory.name,
         created=datetime.now().isoformat(timespec="seconds"),
@@ -364,8 +396,8 @@ def save_run(directory, config, model, encoder, metrics=None):
         classes=[str(label) for label in getattr(encoder, "classes_", [])],
         seed=config.seed,
         dataset=config.dataset,
-        dataset_hash=hash_dataset(config.dataset),
-        dataset_order=dataset_order_digest(config.dataset),
+        dataset_hash=hash_dataset(config.dataset, files),
+        dataset_order=dataset_order_digest(config.dataset, files),
         package_versions=package_versions(),
         metrics=dict(metrics or {}),
         config=asdict(config),

@@ -10,7 +10,6 @@ import argparse
 import logging
 
 import numpy as np
-from keras.callbacks import EarlyStopping
 from keras.utils import plot_model, set_random_seed, to_categorical
 from sklearn.preprocessing import LabelEncoder
 from sklearn.utils.class_weight import compute_class_weight
@@ -20,8 +19,8 @@ from src.config import TrainConfig
 from src.cnn import runs
 from src.cnn.cnn_preprocessing import build_augmented_dataset, leave_one_out_split, standardise_data
 from src.cnn.evaluate import show_results
-from src.cnn.model import CNN_Model
-from src.data.loader import load_CNN_data
+from src.cnn.model import CNN_Model_Liu
+from src.data.rruff import load_archive, mineral, select_for_training, substance
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +28,15 @@ logger = logging.getLogger(__name__)
 def train(cfg: TrainConfig) -> runs.RunManifest:
     """Runs one training job and returns the manifest written for it.
 
-    One class is held out per class by ``leave_one_out_split``, the rest are standardised
-    onto ``cfg.input_size`` points between ``cfg.x_min`` and ``cfg.x_max``, and the
-    training half is augmented before fitting. The run directory records the input size
-    and the wavenumber range, because a prediction has to reproduce both, and it records
-    the seed, the dataset digests and the versions the run used, so the accuracy it
-    reports can be traced back to a run that can be repeated.
+    The two folders the config names are read and screened to the spectra a run trains
+    on. One spectrum is then held out per class by ``leave_one_out_split``, the rest are
+    standardised onto ``cfg.input_size`` points between ``cfg.x_min`` and ``cfg.x_max``,
+    and the training half is augmented before fitting. The fit runs ``cfg.epochs`` epochs
+    in full, with nothing held back to stop it early, and the test spectra are read only
+    after it to score the finished model. The run directory records the input size and the
+    wavenumber range, because a prediction has to reproduce both, and it records the seed,
+    the dataset digests and the versions the run used, so the accuracy it reports can be
+    traced back to a run that can be repeated.
     """
     run_name = cfg.name or runs.new_run_name()
     run_dir = runs.run_directory(run_name)
@@ -51,9 +53,13 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     # its config no matter what else in the process draws random numbers.
     rng = np.random.default_rng(cfg.seed)
 
-    spectra_list, metadata = load_CNN_data(cfg.dataset)
+    spectra_list, headers = load_archive(cfg.dataset, cfg.folders, cfg.file_pattern)
+    spectra_list, headers = select_for_training(
+        spectra_list, headers, cfg.unconfirmed_status, cfg.max_wavenumber
+    )
 
-    y_data = [m['##NAMES'].split(',')[0].strip() for m in metadata]
+    y_data = [mineral(header) for header in headers]
+    substances = [substance(header) for header in headers]
 
     train_index, test_index = leave_one_out_split(y_data, rng)
 
@@ -75,17 +81,26 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     spectra_test = [spectra_list[i] for i in test_index]
 
     # standardise the training and testing data
-    x_train = standardise_data(spectra_train, target_length=cfg.input_size, x_min=cfg.x_min, x_max=cfg.x_max)
-    x_test = standardise_data(spectra_test, target_length=cfg.input_size, x_min=cfg.x_min, x_max=cfg.x_max)
+    x_train = standardise_data(spectra_train, cfg.input_size, cfg.x_min, cfg.x_max)
+    x_test = standardise_data(spectra_test, cfg.input_size, cfg.x_min, cfg.x_max)
 
-    x_all, y_all_labels = build_augmented_dataset(x_train, y_train_labels, cfg.n_shift, cfg.n_noise, rng)
+    x_all, y_all_labels = build_augmented_dataset(
+        x_train,
+        y_train_labels,
+        np.array(substances)[train_index],
+        cfg.n_shift,
+        cfg.n_noise,
+        rng,
+        cfg.shift_samples,
+        cfg.noise_fraction,
+    )
 
     # The network's initial weights are drawn when the layers are built, and Keras takes
     # those draws from its own global state, so this is the one setting a run cannot pass
     # down as an argument. Seeding it here, immediately before the model is built, is what
     # makes two runs of the same config produce the same weights.
     set_random_seed(cfg.seed)
-    model = CNN_Model(num_classes, cfg.input_size)
+    model = CNN_Model_Liu(num_classes, cfg.input_size)
     model.summary()
     plot_model(model, to_file=run_dir / runs.MODEL_PLOT_NAME, show_shapes=True)
 
@@ -96,13 +111,13 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     class_weight_dict = dict(enumerate(class_weights))
 
     y_all = to_categorical(y_all_integers, num_classes)
-    early_stop = EarlyStopping(monitor='val_loss', patience=cfg.patience, restore_best_weights=True)
 
+    # A fixed number of epochs and no held-out set to stop on: stopping where a validation
+    # loss flattened would let the spectra the accuracy is reported on decide how long the
+    # model trained, so the schedule is the same for every run instead.
     history = model.fit(
         x_all, y_all,
         epochs=cfg.epochs,
-        callbacks=[early_stop],
-        validation_data=(x_test, y_test),
         class_weight=class_weight_dict,
         )
 
@@ -144,7 +159,13 @@ def parse_args(argv=None):
     parser.add_argument(
         "--dataset",
         default=TrainConfig.dataset,
-        help="directory of .txt spectra to train on.",
+        help="root directory the archive was unpacked into.",
+    )
+    parser.add_argument(
+        "--folders",
+        nargs="+",
+        default=list(TrainConfig.folders),
+        help="folders under the dataset root to read, each a quality tier.",
     )
     parser.add_argument(
         "--input-size",
@@ -154,15 +175,21 @@ def parse_args(argv=None):
     )
     parser.add_argument("--x-min", type=float, default=TrainConfig.x_min, help="low end of the axis, in cm-1.")
     parser.add_argument("--x-max", type=float, default=TrainConfig.x_max, help="high end of the axis, in cm-1.")
-    parser.add_argument("--epochs", type=int, default=TrainConfig.epochs, help="epoch cap for the fit.")
-    parser.add_argument(
-        "--patience",
-        type=int,
-        default=TrainConfig.patience,
-        help="epochs without an improvement in validation loss before stopping.",
-    )
+    parser.add_argument("--epochs", type=int, default=TrainConfig.epochs, help="epochs to train for, in full.")
     parser.add_argument("--n-shift", type=int, default=TrainConfig.n_shift, help="shift augmentations per spectrum.")
     parser.add_argument("--n-noise", type=int, default=TrainConfig.n_noise, help="noise augmentations per spectrum.")
+    parser.add_argument(
+        "--shift-samples",
+        type=int,
+        default=TrainConfig.shift_samples,
+        help="largest shift augmentation, in grid points.",
+    )
+    parser.add_argument(
+        "--noise-fraction",
+        type=float,
+        default=TrainConfig.noise_fraction,
+        help="noise augmentation size, as a fraction of the intensity.",
+    )
     parser.add_argument(
         "--seed",
         type=int,
@@ -182,13 +209,15 @@ def main(argv=None):
     args = parse_args(argv)
     return train(TrainConfig(
         dataset=args.dataset,
+        folders=tuple(args.folders),
         input_size=args.input_size,
         x_min=args.x_min,
         x_max=args.x_max,
         epochs=args.epochs,
-        patience=args.patience,
         n_shift=args.n_shift,
         n_noise=args.n_noise,
+        shift_samples=args.shift_samples,
+        noise_fraction=args.noise_fraction,
         seed=args.seed,
         name=args.name,
     ))
