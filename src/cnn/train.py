@@ -2,9 +2,9 @@
 
 The training flow is a function of a ``TrainConfig`` rather than module level code, so
 importing this module does not train anything and a second dataset, or the other
-architecture, is a different config rather than an edit. The command line entry point is
-``main``, and its defaults come from the same config, so the documented defaults and the
-code cannot disagree.
+architecture, is a different settings file rather than an edit. The command line entry
+point is ``main``, and its defaults come from the file it is pointed at, so what the help
+text offers and what a run reads cannot disagree.
 
 A run is also mirrored into MLflow when the tracking extra is installed and the config
 asks for it, which is a second, searchable copy of the same facts. The run directory is
@@ -22,7 +22,7 @@ from sklearn.preprocessing import LabelEncoder
 from sklearn.utils.class_weight import compute_class_weight
 
 from src import logs
-from src.config import CnnConfig, TrainConfig
+from src.config import TrainConfig, load_train
 from src.cnn import runs, tracking
 from src.cnn.cnn_preprocessing import build_augmented_dataset, leave_one_out_split, standardise_data
 from src.cnn.evaluate import EpochTimer, class_scores, show_results
@@ -244,73 +244,88 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
 
 
 def parse_args(argv=None):
-    """Reads the command line, taking every default from ``TrainConfig``."""
+    """Reads the command line, taking every default from the settings file it names.
+
+    ``--config`` is read on its own first, because the file it names is where every other
+    default comes from. Two passes rather than one, since a default has to be known before
+    the argument that offers it can be defined.
+    """
+    prefix = argparse.ArgumentParser(add_help=False)
+    prefix.add_argument("--config", default=None)
+    chosen = prefix.parse_known_args(argv)[0].config
+    base = load_train(chosen)
+
     parser = argparse.ArgumentParser(
         description="Train the Raman CNN and write one run directory for prediction to load."
     )
     parser.add_argument(
+        "--config",
+        default=chosen,
+        help="settings file to read the defaults from; configs/train.yaml when not given.",
+    )
+    parser.add_argument(
         "--name",
-        default=TrainConfig.name,
+        default=base.name,
         help="name for the run directory; used when predicting. Defaults to a timestamp.",
     )
     parser.add_argument(
         "--dataset",
-        default=TrainConfig.dataset,
+        default=base.dataset,
         help="root directory the archive was unpacked into.",
     )
     parser.add_argument(
         "--folders",
         nargs="+",
-        default=list(TrainConfig.folders),
+        default=list(base.folders),
         help="folders under the dataset root to read, each a quality tier.",
     )
     parser.add_argument(
         "--input-size",
         type=int,
-        default=TrainConfig.input_size,
+        default=base.input_size,
         help="number of points on the standardised wavenumber axis.",
     )
-    parser.add_argument("--x-min", type=float, default=TrainConfig.x_min, help="low end of the axis, in cm-1.")
-    parser.add_argument("--x-max", type=float, default=TrainConfig.x_max, help="high end of the axis, in cm-1.")
-    parser.add_argument("--epochs", type=int, default=TrainConfig.epochs, help="epochs to train for, in full.")
-    parser.add_argument("--n-shift", type=int, default=TrainConfig.n_shift, help="shift augmentations per spectrum.")
-    parser.add_argument("--n-noise", type=int, default=TrainConfig.n_noise, help="noise augmentations per spectrum.")
+    parser.add_argument("--x-min", type=float, default=base.x_min, help="low end of the axis, in cm-1.")
+    parser.add_argument("--x-max", type=float, default=base.x_max, help="high end of the axis, in cm-1.")
+    parser.add_argument("--epochs", type=int, default=base.epochs, help="epochs to train for, in full.")
+    parser.add_argument("--n-shift", type=int, default=base.n_shift, help="shift augmentations per spectrum.")
+    parser.add_argument("--n-noise", type=int, default=base.n_noise, help="noise augmentations per spectrum.")
     parser.add_argument(
         "--shift-samples",
         type=int,
-        default=TrainConfig.shift_samples,
+        default=base.shift_samples,
         help="largest shift augmentation, in grid points.",
     )
     parser.add_argument(
         "--noise-fraction",
         type=float,
-        default=TrainConfig.noise_fraction,
+        default=base.noise_fraction,
         help="noise augmentation size, as a fraction of the intensity.",
     )
     parser.add_argument(
         "--seed",
         type=int,
-        default=TrainConfig.seed,
+        default=base.seed,
         help="seed for the held-out split, the augmentations and the initial weights.",
     )
     parser.add_argument(
         "--model",
         choices=sorted(MODELS),
-        default=TrainConfig.model,
+        default=base.model,
         help="architecture to build: 'liu' for the network drawn in the paper, 'legacy' for "
              "the earlier one.",
     )
     parser.add_argument(
         "--negative-slope",
         type=float,
-        default=CnnConfig.negative_slope,
+        default=base.architecture.negative_slope,
         help="gradient on the negative half of the LeakyReLU in the paper's model; the "
              "paper writes it as alpha and gives it no value.",
     )
     parser.add_argument(
         "--track",
         action=argparse.BooleanOptionalAction,
-        default=TrainConfig.track,
+        default=base.track,
         help="mirror the run into MLflow when the tracking extra is installed.",
     )
     return parser.parse_args(argv)
@@ -319,12 +334,18 @@ def parse_args(argv=None):
 def main(argv=None):
     """Trains one run from the command line arguments.
 
+    The file ``--config`` names is the base, and the flags are overrides on it, so a
+    setting the command line does not offer is still read from the file rather than from a
+    value in this module.
+
     This is an entry point, so it is where the package's logging is turned on: the
     modules that report progress only log, and nothing configures a handler for them.
     """
     logs.configure()
     args = parse_args(argv)
-    return train(TrainConfig(
+    base = load_train(args.config)
+    return train(replace(
+        base,
         dataset=args.dataset,
         folders=tuple(args.folders),
         input_size=args.input_size,
@@ -337,7 +358,7 @@ def main(argv=None):
         noise_fraction=args.noise_fraction,
         seed=args.seed,
         model=args.model,
-        architecture=replace(CnnConfig(), negative_slope=args.negative_slope),
+        architecture=replace(base.architecture, negative_slope=args.negative_slope),
         name=args.name,
         track=args.track,
     ))

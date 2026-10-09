@@ -4,7 +4,7 @@ from collections import defaultdict
 import numpy as np
 from scipy.interpolate import interp1d
 
-from src.config import TrainConfig
+from src.config import TRAIN_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ def standardise_data(spectra_list, target_length, x_min, x_max):
     # returns shape (target_length, 1)
     return np.array(standardised_data)
 
-def augment_shift(spectrum, rng, max_shift=TrainConfig.shift_samples):
+def augment_shift(spectrum, rng, max_shift=TRAIN_CONFIG.shift_samples):
     """A copy of the spectrum moved along the axis by a random number of points.
 
     The move stands in for the small calibration drift a spectrometer shows between runs.
@@ -84,7 +84,7 @@ def augment_shift(spectrum, rng, max_shift=TrainConfig.shift_samples):
     spectrum = intensity.reshape(-1, 1)
     return spectrum
 
-def augment_noise(spectrum, rng, fraction=TrainConfig.noise_fraction):
+def augment_noise(spectrum, rng, fraction=TRAIN_CONFIG.noise_fraction):
     """A copy of the spectrum with noise added in proportion to its own intensity.
 
     The noise is written against the intensity at each wavenumber, so a band is disturbed
@@ -131,7 +131,7 @@ def augment_linear_combinations(spectra_for_substance, rng):
 
 def build_augmented_dataset(
     x_train, y_train_labels, substances, n_shift, n_noise, rng,
-    max_shift=TrainConfig.shift_samples, noise_fraction=TrainConfig.noise_fraction,
+    max_shift=TRAIN_CONFIG.shift_samples, noise_fraction=TRAIN_CONFIG.noise_fraction,
 ):
     """The originals plus their augmented copies, and their labels.
 

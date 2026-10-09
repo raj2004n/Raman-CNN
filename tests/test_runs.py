@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from src.config import CnnConfig, TrainConfig
+from src.config import CNN_CONFIG, TRAIN_CONFIG
 from src.cnn import runs
 
 
@@ -56,7 +56,7 @@ class _Encoder:
 
 def _config(root):
     """A config naming the fixture root, so the run's digests are taken over written files."""
-    return replace(TrainConfig(), dataset=str(root), folders=("excellent_unoriented",))
+    return replace(TRAIN_CONFIG, dataset=str(root), folders=("excellent_unoriented",))
 
 
 def _write(root, folder, name, value=1.0):
@@ -190,7 +190,7 @@ def test_a_run_records_the_settings_its_model_was_built_from(tmp_path):
 
     manifest = runs.save_run(
         tmp_path / "run_a",
-        config=replace(_config(tmp_path), architecture=replace(CnnConfig(), negative_slope=0.3)),
+        config=replace(_config(tmp_path), architecture=replace(CNN_CONFIG, negative_slope=0.3)),
         model=_Model(),
         encoder=_Encoder(),
     )

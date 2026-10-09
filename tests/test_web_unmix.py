@@ -23,7 +23,7 @@ import pytest
 
 from app import figures, jobs, session, unmix, worker
 from src.analysis.phase_number_est import MethodEstimate, PhaseEstimate, estimate_phase_number
-from src.config import EstimatorConfig, NmfConfig
+from src.config import ESTIMATOR_CONFIG, NMF_CONFIG
 from src.data.loader import get_cumulative_hsi_cube, get_raw_hsi_cube
 from src.visualisation import view_unmixing
 from tests import synthetic
@@ -98,9 +98,9 @@ def test_the_settings_the_screen_shows_are_the_ones_the_config_holds(client):
 
     body = client.get("/api/unmix/settings").json()
 
-    config = NmfConfig()
+    config = NMF_CONFIG
     assert body["settings"] == {field.name: getattr(config, field.name) for field in fields(config)}
-    assert body["min_votes"] == EstimatorConfig().min_votes
+    assert body["min_votes"] == ESTIMATOR_CONFIG.min_votes
     assert body["count_min"] == unmix.COUNT_MIN
 
 
@@ -216,7 +216,7 @@ def test_the_report_lists_every_method_and_why_it_was_rejected():
     assert report["votes"][1] == {"name": "PCA elbow", "value": 2, "rejected": None, "counted": True}
     assert report["counted"] == 1
     assert report["methods"] == 3
-    assert report["min_votes"] == EstimatorConfig().min_votes
+    assert report["min_votes"] == ESTIMATOR_CONFIG.min_votes
 
 
 # --------------------------------------------------------------------- the figures

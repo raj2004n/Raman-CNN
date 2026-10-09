@@ -18,7 +18,7 @@ import pytest
 
 from src import logs
 from src.analysis.phase_number_est import MethodEstimate, PhaseEstimate
-from src.config import NmfConfig
+from src.config import NMF_CONFIG
 from src.visualisation import view_unmixing
 
 
@@ -54,12 +54,12 @@ def test_the_viewer_sends_the_default_settings(raw_cube, viewer):
     """With no config given, the decomposition gets the defaults for every setting."""
     view_unmixing.show_spectra_ext_viewer(raw_cube, 3)
 
-    assert viewer == NmfConfig().as_kwargs(3)
+    assert viewer == NMF_CONFIG.as_kwargs(3)
 
 
 def test_the_viewer_sends_the_settings_it_was_given(raw_cube, viewer):
     """A caller's config reaches the decomposition, including a seed and an iteration cap."""
-    config = replace(NmfConfig(), max_iter=25, random_state=7, solver="mu")
+    config = replace(NMF_CONFIG, max_iter=25, random_state=7, solver="mu")
 
     view_unmixing.show_spectra_ext_viewer(raw_cube, 2, nmf_config=config)
 

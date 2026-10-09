@@ -15,6 +15,8 @@ dependencies = [
     "ramanspy>=0.2.10,<0.3",
     "kneed>=0.8,<0.9",
     "pysptools>=0.15,<0.16",
+    # Reads the settings files under configs/, so every entry point needs it.
+    "pyyaml>=6,<7",
     "keras>=3.10,<4",
     # Required without being imported: Keras draws its layers through whichever backend
     # is installed, and train.py calls keras.utils.plot_model, which needs pydot.

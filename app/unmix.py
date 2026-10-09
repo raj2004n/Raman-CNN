@@ -22,7 +22,7 @@ from dataclasses import fields
 import ramanspy as rp
 
 from src.analysis.phase_number_est import PhaseEstimate, estimate_phase_number
-from src.config import EstimatorConfig, NmfConfig
+from src.config import ESTIMATOR_CONFIG, NMF_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -55,20 +55,20 @@ def pipeline():
 def settings() -> dict:
     """The settings a decomposition runs with, as the screen shows them.
 
-    Read from the config classes rather than written out again in the front end, so a
-    value changed in one of them reaches the screen without a second place to change.
+    Read from the config rather than written out again in the front end, so a value
+    changed in ``configs/unmix.yaml`` reaches the screen without a second place to change.
 
     Returns:
         dict: The ``NmfConfig`` fields in the order they are declared, the steps of the
         fixed pipeline, the smallest count that can be asked for, and how many estimates
         have to survive before the estimator will name a count at all.
     """
-    config = NmfConfig()
+    config = NMF_CONFIG
     return {
         "settings": {field.name: getattr(config, field.name) for field in fields(config)},
         "pipeline": list(PIPELINE_STEPS),
         "count_min": COUNT_MIN,
-        "min_votes": EstimatorConfig().min_votes,
+        "min_votes": ESTIMATOR_CONFIG.min_votes,
     }
 
 
@@ -127,7 +127,7 @@ def decomposition(cube, count: int):
         tuple: One abundance map per component, shaped like the grid, and one end-member
         spectrum per component.
     """
-    nmf = rp.analysis.decompose.NMF(**NmfConfig().as_kwargs(count))
+    nmf = rp.analysis.decompose.NMF(**NMF_CONFIG.as_kwargs(count))
     return nmf.apply(pipeline().apply(cube))
 
 
@@ -162,5 +162,5 @@ def report(estimate: PhaseEstimate) -> dict:
         ],
         "counted": len(counted),
         "methods": len(estimate.votes),
-        "min_votes": EstimatorConfig().min_votes,
+        "min_votes": ESTIMATOR_CONFIG.min_votes,
     }

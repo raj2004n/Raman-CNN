@@ -14,7 +14,7 @@ from dataclasses import asdict, replace
 
 import pytest
 
-from src.config import CnnConfig, TrainConfig
+from src.config import CNN_CONFIG, TRAIN_CONFIG
 from src.cnn import runs, tracking
 
 
@@ -115,7 +115,7 @@ def test_a_run_without_mlflow_is_inert(monkeypatch, caplog):
     """Training without the extra still runs: every call does nothing rather than raising."""
     monkeypatch.setattr(tracking, "_mlflow", lambda: None)
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         assert tracked.tracked is False
         assert tracked.run_id is None
         tracked.log_history(types.SimpleNamespace(history={"loss": [1.0]}))
@@ -134,7 +134,7 @@ def test_a_run_without_mlflow_is_inert(monkeypatch, caplog):
 
 def test_tracking_can_be_turned_off_for_a_run(fake_mlflow):
     """The flag is what a person reaches for when they do not want a run mirrored."""
-    with tracking.run(TrainConfig(track=False), "run_a", enabled=False) as tracked:
+    with tracking.run(replace(TRAIN_CONFIG, track=False), "run_a", enabled=False) as tracked:
         assert tracked.tracked is False
         assert tracked.run_id is None
 
@@ -143,7 +143,7 @@ def test_tracking_can_be_turned_off_for_a_run(fake_mlflow):
 
 def test_a_tracked_run_logs_the_config_as_params(fake_mlflow):
     """Every setting the run was given is what the tracked copy reports it used."""
-    cfg = replace(TrainConfig(), name="run_a", seed=7)
+    cfg = replace(TRAIN_CONFIG, name="run_a", seed=7)
 
     with tracking.run(cfg, "run_a") as tracked:
         assert tracked.tracked is True
@@ -173,7 +173,7 @@ def test_the_run_name_is_not_logged_as_a_param(fake_mlflow):
     The run's real name is its MLflow run name and its ``run_directory`` tag, so the config
     field is skipped rather than logged as a string that names nothing.
     """
-    with tracking.run(replace(TrainConfig(), name=None), "run_a"):
+    with tracking.run(replace(TRAIN_CONFIG, name=None), "run_a"):
         pass
 
     assert "name" not in fake_mlflow.params
@@ -182,7 +182,7 @@ def test_the_run_name_is_not_logged_as_a_param(fake_mlflow):
 
 def test_the_code_revision_is_tagged_on_the_run(fake_mlflow):
     """The commit and whether the tree was dirty travel with the run, since the digests do not cover them."""
-    with tracking.run(TrainConfig(), "run_a"):
+    with tracking.run(TRAIN_CONFIG, "run_a"):
         pass
 
     assert fake_mlflow.tags[0]["git_commit"] == FAKE_REVISION["commit"]
@@ -191,8 +191,8 @@ def test_the_code_revision_is_tagged_on_the_run(fake_mlflow):
 
 def test_the_architecture_is_logged_beside_the_training_settings(fake_mlflow):
     """Two runs over the same data are told apart by the network built, not by the run name."""
-    cfg = replace(TrainConfig(), name="run_a")
-    arch = replace(CnnConfig(), dense_units=256)
+    cfg = replace(TRAIN_CONFIG, name="run_a")
+    arch = replace(CNN_CONFIG, dense_units=256)
 
     with tracking.run(cfg, "run_a", arch=arch):
         pass
@@ -214,7 +214,7 @@ def test_the_nested_architecture_is_logged_field_by_field(fake_mlflow):
     nested config out as well would put the same settings in a second time, as one
     stringified blob that no search reads.
     """
-    cfg = replace(TrainConfig(), name="run_a", architecture=replace(CnnConfig(), negative_slope=0.3))
+    cfg = replace(TRAIN_CONFIG, name="run_a", architecture=replace(CNN_CONFIG, negative_slope=0.3))
 
     with tracking.run(cfg, "run_a", arch=cfg.architecture):
         pass
@@ -225,12 +225,12 @@ def test_the_nested_architecture_is_logged_field_by_field(fake_mlflow):
 
 def test_the_settings_and_the_architecture_share_no_parameter_name():
     """Both go into one param set, so a name they had in common would lose one of the two."""
-    assert not set(asdict(TrainConfig())) & set(asdict(CnnConfig()))
+    assert not set(asdict(TRAIN_CONFIG)) & set(asdict(CNN_CONFIG))
 
 
 def test_a_run_with_no_architecture_given_logs_its_settings_alone(fake_mlflow):
     """The architecture is optional, so a caller that has none still gets a tracked run."""
-    with tracking.run(TrainConfig(), "run_a"):
+    with tracking.run(TRAIN_CONFIG, "run_a"):
         pass
 
     assert "dense_units" not in fake_mlflow.params
@@ -241,7 +241,7 @@ def test_the_history_is_logged_one_epoch_at_a_time(fake_mlflow):
     """The tracked curve and training_curves.png are drawn from the same values."""
     history = types.SimpleNamespace(history={"loss": [1.0, 0.5], "accuracy": [0.2, 0.8]})
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_history(history)
 
     assert fake_mlflow.metrics == [
@@ -265,7 +265,7 @@ def test_the_score_and_the_manifest_digests_are_logged(fake_mlflow):
         dataset_order="sha256:bbb",
     )
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_metrics({"test_loss": 0.25, "test_accuracy": 0.75})
         tracked.log_manifest(manifest)
 
@@ -299,7 +299,7 @@ def test_the_architecture_of_the_built_model_is_uploaded_from_the_manifest(fake_
         architecture=architecture,
     )
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_manifest(manifest)
 
     assert fake_mlflow.dicts == [(tracking.ARCHITECTURE_ARTIFACT, architecture)]
@@ -319,7 +319,7 @@ def test_the_package_versions_are_uploaded_from_the_manifest(fake_mlflow):
         package_versions=versions,
     )
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_manifest(manifest)
 
     assert (tracking.PACKAGE_VERSIONS_ARTIFACT, versions) in fake_mlflow.dicts
@@ -330,7 +330,7 @@ def test_the_split_sizes_and_the_class_balance_are_logged(fake_mlflow):
     counts = {"n_train": 300, "n_test": 12, "n_augmented": 900}
     balance = {"quartz": {"train_count": 150, "augmented_count": 450, "weight": 1.0}}
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_data(counts, balance)
 
     assert fake_mlflow.params["n_train"] == "300"
@@ -347,7 +347,7 @@ def test_the_per_class_scores_and_the_confusion_matrix_are_logged(fake_mlflow):
         "confusion_matrix": [[1]],
     }
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_class_scores(scores)
 
     assert ("__final__", {"test_macro_recall": 0.6, "test_macro_f1": 0.55}, None) in fake_mlflow.metrics
@@ -361,7 +361,7 @@ def test_the_held_out_spectra_are_listed(fake_mlflow):
         {"substance": "calcite @ 532 nm", "rruff_id": "R000002"},
     ]
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_held_out(held_out)
 
     assert fake_mlflow.dicts == [(tracking.HELD_OUT_ARTIFACT, held_out)]
@@ -369,7 +369,7 @@ def test_the_held_out_spectra_are_listed(fake_mlflow):
 
 def test_the_fit_duration_is_logged_in_total_and_per_epoch(fake_mlflow):
     """Cost is measured beside the score: one number for the run, one series for the epochs."""
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_durations(12.5, [1.0, 1.5])
 
     assert ("train_seconds", 12.5, None) in fake_mlflow.metrics
@@ -400,7 +400,7 @@ def test_the_named_files_are_uploaded_and_a_missing_one_is_skipped(fake_mlflow, 
     second.write_bytes(b"png")
     missing = tmp_path / "model_plot.png"
 
-    with tracking.run(TrainConfig(), "run_a") as tracked:
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_files([first, second, missing])
 
     assert fake_mlflow.artifacts == [str(first), str(second)]
@@ -409,7 +409,7 @@ def test_the_named_files_are_uploaded_and_a_missing_one_is_skipped(fake_mlflow, 
 def test_the_tracked_run_is_ended_when_the_body_raises(fake_mlflow):
     """A failed run is closed rather than left open, so the block is what owns its lifetime."""
     with pytest.raises(RuntimeError):
-        with tracking.run(TrainConfig(), "run_a"):
+        with tracking.run(TRAIN_CONFIG, "run_a"):
             raise RuntimeError("training failed")
 
     assert fake_mlflow.ended == 1

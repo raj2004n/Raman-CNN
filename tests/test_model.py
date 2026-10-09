@@ -1,10 +1,11 @@
-"""The convolutional model is built from a config, and the config's defaults are the old architecture.
+"""The convolutional model is built from a config, whose values are the old architecture.
 
 The settings used to be literals in the middle of the model builder, so a caller could not
 change the architecture and nothing recorded what a trained model had actually been built
-with. They come from ``CnnConfig`` now. The layer list and the parameter count below were
-recorded from the model as it was before that change, which is what makes the restructure
-reviewable: the same maths has to produce the same shapes and the same number of weights.
+with. They come from ``CnnConfig`` now, with the shipped values in ``configs/train.yaml``.
+The layer list and the parameter count below were recorded from the model as it was before
+that change, which is what makes the restructure reviewable: the same maths has to produce
+the same shapes and the same number of weights.
 
 ``src/cnn/model.py`` holds a second builder, ``CNN_Model_Liu``, which follows the paper where
 ``CNN_Model`` had departed from it. Its signature is recorded here the same way, so the two can
@@ -18,7 +19,7 @@ from dataclasses import replace
 
 import pytest
 
-from src.config import CnnConfig
+from src.config import CNN_CONFIG
 from src.cnn import runs
 from src.cnn.model import CNN_Model, CNN_Model_Liu
 
@@ -129,7 +130,7 @@ def test_the_default_optimiser_is_unchanged():
 
 def test_the_config_drives_the_architecture():
     """A different filter list has to reach the built model, or the config is decoration."""
-    wider = replace(CnnConfig(), conv_filters=(32, 64, 128))
+    wider = replace(CNN_CONFIG, conv_filters=(32, 64, 128))
     model = CNN_Model(NUM_CLASSES, INPUT_SIZE, cfg=wider)
 
     shapes = [shape for name, kind, shape in _signature(model) if kind == "Conv1D"]
@@ -139,7 +140,7 @@ def test_the_config_drives_the_architecture():
 
 def test_the_config_drives_the_optimiser():
     """The Adam settings reach the compiled model rather than the defaults being used."""
-    tuned = replace(CnnConfig(), learning_rate=0.01, beta_1=0.8, beta_2=0.99, epsilon=1e-06)
+    tuned = replace(CNN_CONFIG, learning_rate=0.01, beta_1=0.8, beta_2=0.99, epsilon=1e-06)
     model = CNN_Model(NUM_CLASSES, INPUT_SIZE, cfg=tuned)
 
     assert model.optimizer.learning_rate.numpy() == pytest.approx(0.01)
@@ -213,13 +214,13 @@ def test_the_paper_architecture_uses_the_papers_slope():
     slopes = [layer.negative_slope for layer in model.layers if type(layer).__name__ == "LeakyReLU"]
     assert slopes == [0.01, 0.01, 0.01]
 
-    steeper = CNN_Model_Liu(NUM_CLASSES, INPUT_SIZE, cfg=replace(CnnConfig(), negative_slope=0.1))
+    steeper = CNN_Model_Liu(NUM_CLASSES, INPUT_SIZE, cfg=replace(CNN_CONFIG, negative_slope=0.1))
     assert {layer.negative_slope for layer in steeper.layers if type(layer).__name__ == "LeakyReLU"} == {0.1}
 
 
 def test_the_paper_architecture_takes_the_configs_architecture_and_optimiser():
     """The two builders share ``CnnConfig``, so a setting reaches both of them."""
-    wider = replace(CnnConfig(), conv_filters=(32, 64, 128), learning_rate=0.01)
+    wider = replace(CNN_CONFIG, conv_filters=(32, 64, 128), learning_rate=0.01)
     model = CNN_Model_Liu(NUM_CLASSES, INPUT_SIZE, cfg=wider)
 
     shapes = _conv_shapes(model)

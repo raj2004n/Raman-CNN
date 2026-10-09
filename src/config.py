@@ -1,46 +1,74 @@
-"""Settings that used to be literals inside the module that happened to need them.
+"""The settings this project runs on: a typed schema here, the values under ``configs/``.
 
-Keeping a number next to the code that reads it is fine until a second caller wants
-a different one, or until you need to know what a run actually used. Each config
-here is a frozen dataclass with defaults that reproduce the behaviour that was
-inlined, so constructing the default object changes nothing.
+Each job's settings are a frozen dataclass holding a name and a type for every field,
+and for the training config a nested architecture. The values those fields take are not
+here. They live in the YAML files under ``configs/``, so changing what a run uses is
+changing a value rather than editing code, and a second dataset or a second network is a
+second file.
+
+Three files ship. ``project.yaml`` holds the seed that training and decomposition share,
+written once so the two cannot drift apart. ``train.yaml`` holds one training run's
+settings, with the network's shape and optimiser under ``architecture``. ``unmix.yaml``
+holds the decomposition's settings under ``nmf`` and the bounds the phase-count rule is
+applied with under ``estimator``. A job file with a seed field of its own that it leaves
+out takes the project seed.
+
+A caller that wants the shipped settings reads them straight off this module, as
+``TRAIN_CONFIG``, ``CNN_CONFIG``, ``NMF_CONFIG`` or ``ESTIMATOR_CONFIG``. A caller that
+wants another file, such as the training command line's ``--config``, builds one with the
+``load_*`` functions, which read a job file and the project file beside it.
 """
 
-from dataclasses import dataclass, field, fields
+import dataclasses
+from dataclasses import dataclass, fields
+from functools import lru_cache
+from pathlib import Path
+from typing import get_origin, get_type_hints
 
-#: The seed the configs here start from. Training and decomposition are separate jobs, so
-#: either can be pointed somewhere else, but a number quoted from one of them is
-#: defensible for the same reason as a number from the other: the run that produced it can
-#: be repeated. A fixed value rather than None, since None means the choice depends on the
-#: process rather than on the config.
-PROJECT_SEED = 20260924
+import yaml
+
+from src import paths
+
+#: The directory under the repository root that holds the settings files.
+CONFIGS_DIRNAME = "configs"
+
+#: The file holding the settings two jobs share.
+PROJECT_FILE = "project.yaml"
+
+#: The names a config class may give its seed field. A class with one of these takes the
+#: project seed when its job file leaves the field out; ``estimator`` and ``architecture``
+#: have no seed field and so are unaffected.
+SEED_FIELDS = ("seed", "random_state")
 
 
 @dataclass(frozen=True)
 class NmfConfig:
     """The settings for an NMF decomposition of a preprocessed cube.
 
+    The values are in the ``nmf`` block of ``configs/unmix.yaml``.
+
     The component count is an argument to :meth:`as_kwargs` rather than a field,
     because it is decided per call: it comes from the caller, or from the phase
     estimator when the caller does not know it.
 
-    ``random_state`` is fixed rather than left open so that every setting a decomposition
-    reads is readable in one place. With the ``nndsvda`` initialisation it does not change
-    the result: that initialisation is computed from the data, not drawn, so this is the
-    setting being explicit rather than the decomposition becoming repeatable.
+    ``random_state`` is the project seed rather than a setting of this job, so a
+    decomposition is repeatable from the same number a training run is. With the
+    ``nndsvda`` initialisation it does not change the result: that initialisation is
+    computed from the data, not drawn, so the field is the seed being written down
+    rather than the decomposition depending on it.
     """
 
-    init: str = "nndsvda"
-    solver: str = "cd"
-    beta_loss: str = "frobenius"
-    tol: float = 1e-4
-    max_iter: int = 10000
-    random_state: int | None = PROJECT_SEED
-    alpha_W: float = 0.0
-    alpha_H: float | str = "same"
-    l1_ratio: float = 0.0
-    verbose: int = 0
-    shuffle: bool = False
+    init: str
+    solver: str
+    beta_loss: str
+    tol: float
+    max_iter: int
+    random_state: int | None
+    alpha_W: float
+    alpha_H: float | str
+    l1_ratio: float
+    verbose: int
+    shuffle: bool
 
     def as_kwargs(self, n_components: int) -> dict:
         """The keyword arguments for ``ramanspy``'s ``NMF``, component count included."""
@@ -52,9 +80,11 @@ class NmfConfig:
 class EstimatorConfig:
     """The bounds that decide whether a phase-count estimate is usable.
 
+    The values are in the ``estimator`` block of ``configs/unmix.yaml``.
+
     These were literals inside the combination rule, which meant the rule could not
     be read in one place and a caller could not loosen or tighten it. Each bound is
-    exclusive at its own limit, so the value named here is still kept.
+    exclusive at its own limit, so the value named in the file is still kept.
 
     Attributes:
         reject_above: An estimate larger than this is rejected. On a real cube the
@@ -68,50 +98,53 @@ class EstimatorConfig:
             estimate to count as agreeing with it.
     """
 
-    reject_above: int = 10
-    min_votes: int = 2
-    hfc_tolerance: int = 2
+    reject_above: int
+    min_votes: int
+    hfc_tolerance: int
 
 
 @dataclass(frozen=True)
 class CnnConfig:
     """The shape and the optimiser of the convolutional model.
 
-    The defaults are the architecture that was hardcoded in ``CNN_Model``: three
-    convolutional blocks with filters of 16, 32 and 64 and kernels of 21, 11 and 5,
-    then a 2048-unit dense layer. Changing them here changes the model, which is the
-    point of the config existing, but any change to the defaults changes the
-    parameter count and so the model that a training run produces.
+    The values are in the ``architecture`` block of ``configs/train.yaml``.
+
+    The shipped architecture is three convolutional blocks with filters of 16, 32 and 64
+    and kernels of 21, 11 and 5, then a 2048-unit dense layer. Changing a value changes
+    the model, which is the point of the block existing, but any change to these numbers
+    changes the parameter count and so the model that a training run produces.
 
     ``initializer_variance`` is a variance, and the initialiser is built with its
     square root as the standard deviation.
 
     ``negative_slope`` is the gradient on the negative half of the LeakyReLU. The paper
-    writes it as alpha and gives it no value, so the default is the 0.01 of Maas et al.,
-    the reference the paper cites for the function. Only the paper's model reads it: the
-    earlier model leaves its slope at the framework's default, and moving that one to this
-    value would change a network whose runs are already recorded.
+    writes it as alpha and gives it no value, so the shipped value is the 0.01 of Maas
+    et al., the reference the paper cites for the function. Only the paper's model reads
+    it: the earlier model leaves its slope at the framework's default, and moving that
+    one to this value would change a network whose runs are already recorded.
     """
 
-    conv_filters: tuple[int, ...] = (16, 32, 64)
-    conv_kernel_sizes: tuple[int, ...] = (21, 11, 5)
-    pool_size: int = 2
-    dense_units: int = 2048
-    dropout: float = 0.5
-    negative_slope: float = 0.01
-    initializer_variance: float = 0.05
-    learning_rate: float = 0.001
-    beta_1: float = 0.9
-    beta_2: float = 0.999
-    epsilon: float = 1e-08
+    conv_filters: tuple[int, ...]
+    conv_kernel_sizes: tuple[int, ...]
+    pool_size: int
+    dense_units: int
+    dropout: float
+    negative_slope: float
+    initializer_variance: float
+    learning_rate: float
+    beta_1: float
+    beta_2: float
+    epsilon: float
 
 
 @dataclass(frozen=True)
 class TrainConfig:
     """What one training run needs, and nothing about where the process was started.
 
-    The dataset and the wavenumber range used to be literals in the middle of the
-    training script, so a second dataset meant editing the script. They are fields
+    The values are in ``configs/train.yaml``, with the network under ``architecture``.
+
+    The dataset and the wavenumber range would otherwise be literals in the middle of the
+    training script, so a second dataset would mean editing the script. They are fields
     now, and the command line reads its defaults from them, so the two cannot drift
     apart: ``--input-size`` with no argument offers ``input_size``.
 
@@ -122,11 +155,11 @@ class TrainConfig:
     the RAW pair of a folder keeps each measurement in the set once.
 
     ``input_size``, ``x_min`` and ``x_max`` are the shared axis every spectrum is
-    resampled onto before the model reads it. The defaults are the axis the archive
-    needs: the lowest wavenumber any kept spectrum reaches, up to the highest, stepped
-    by 0.200 cm⁻¹. A run records them, because a prediction has to rebuild the same
-    axis. ``max_wavenumber`` drops the few spectra that end on overtone bands far above
-    the rest, which would otherwise stretch that axis for every spectrum.
+    resampled onto before the model reads it. The shipped values are the axis the archive
+    needs: the lowest wavenumber any kept spectrum reaches, up to the highest, stepped by
+    0.200 cm-1. A run records them, because a prediction has to rebuild the same axis.
+    ``max_wavenumber`` drops the few spectra that end on overtone bands far above the
+    rest, which would otherwise stretch that axis for every spectrum.
 
     ``epochs`` is the whole training schedule: the fit runs it in full and nothing
     reads a held-out loss to stop early, so the test spectra score the finished model
@@ -135,44 +168,198 @@ class TrainConfig:
     far a shift may move in grid points, and ``noise_fraction`` the size of the noise
     relative to the intensity at each wavenumber.
 
-    ``seed`` is the single seed a run draws from. It fixes which spectrum of each class
-    is held out, the augmentations applied to the rest, and the network's initial
-    weights, so a run is repeatable from the config alone. The default is a fixed
-    number rather than None, because a training run with no seed cannot be replayed and
-    the record of it would say nothing.
+    ``seed`` is the single seed a run draws from, taken from ``configs/project.yaml``
+    unless this file names one. It fixes which spectrum of each class is held out, the
+    augmentations applied to the rest, and the network's initial weights, so a run is
+    repeatable from the config alone. It is a fixed number rather than None, because a
+    training run with no seed cannot be replayed and the record of it would say nothing.
 
     ``model`` names the architecture to build, as ``src/cnn/model.py`` names it: ``"liu"``
     for the network drawn in the paper, ``"legacy"`` for the earlier one. Both are built
-    from ``CnnConfig`` and take the same arguments, so this name is all that differs
+    from ``architecture`` and take the same arguments, so this name is all that differs
     between two runs over the same data, seed and architecture.
 
-    ``architecture`` is that ``CnnConfig``, the settings the named builder reads. It is a
-    field rather than a constant inside the training flow so that a run which varies one of
-    them, the LeakyReLU's slope say, is repeatable from its own record: two such runs have
-    the same shapes and the same parameter count, so nothing else in the record tells them
-    apart.
+    ``architecture`` is the ``CnnConfig`` the named builder reads. It is a field rather
+    than a constant inside the training flow so that a run which varies one of its
+    settings, the LeakyReLU's slope say, is repeatable from its own record: two such runs
+    have the same shapes and the same parameter count, so nothing else in the record tells
+    them apart.
 
     ``track`` decides whether the run is also mirrored into MLflow. The run directory is
     written either way, so this only chooses whether a searchable copy of the same facts
     is kept; it does nothing when the tracking extra is not installed.
     """
 
-    dataset: str = "~/Desktop/raman_data"
-    folders: tuple[str, ...] = ("excellent_unoriented", "fair_unoriented")
-    file_pattern: str = "*Raman_Data_RAW*.txt"
-    unconfirmed_status: str = "The identification of this mineral is not yet confirmed"
-    max_wavenumber: float = 1600.0
-    input_size: int = 7722
-    x_min: float = 26.288
-    x_max: float = 1570.488
-    epochs: int = 50
-    n_shift: int = 1
-    n_noise: int = 1
-    shift_samples: int = 25
-    noise_fraction: float = 0.02
-    seed: int = PROJECT_SEED
-    model: str = "liu"
-    architecture: CnnConfig = field(default_factory=CnnConfig)
-    name: str | None = None
-    track: bool = True
+    dataset: str
+    folders: tuple[str, ...]
+    file_pattern: str
+    unconfirmed_status: str
+    max_wavenumber: float
+    input_size: int
+    x_min: float
+    x_max: float
+    epochs: int
+    n_shift: int
+    n_noise: int
+    shift_samples: int
+    noise_fraction: float
+    seed: int
+    model: str
+    architecture: CnnConfig
+    name: str | None
+    track: bool
 
+
+def configs_dir(root=None) -> Path:
+    """The directory the settings files are read from.
+
+    Args:
+        root (str | Path | None): A repository root to use instead of the project's own.
+
+    Returns:
+        Path: ``<repo root>/configs``, whether or not it exists.
+    """
+    return (paths.REPO_ROOT if root is None else Path(root)) / CONFIGS_DIRNAME
+
+
+def config_path(name, root=None) -> Path:
+    """The path of one shipped settings file.
+
+    Args:
+        name (str): The file's name without its extension, for example ``"train"``.
+        root (str | Path | None): See ``configs_dir``.
+    """
+    return configs_dir(root) / f"{name}.yaml"
+
+
+def _read(path) -> dict:
+    """One settings file as a mapping.
+
+    Raises:
+        FileNotFoundError: The file is not there.
+        ValueError: The file is empty or holds something other than a mapping of settings.
+    """
+    data = yaml.safe_load(Path(path).read_text())
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} does not hold a mapping of settings")
+    return data
+
+
+def _seed_field(cls):
+    """The field on a config class that holds its seed, or None when it has none."""
+    names = {field.name for field in fields(cls)}
+    for name in SEED_FIELDS:
+        if name in names:
+            return name
+    return None
+
+
+def _coerce(hint, value):
+    """A loaded value in the type its field declares.
+
+    YAML has one sequence type, so a field declared a tuple arrives as a list.
+    """
+    if get_origin(hint) is tuple and isinstance(value, list):
+        return tuple(value)
+    return value
+
+
+def _build(cls, data, project):
+    """One config object, from the mapping a settings file holds for it.
+
+    A field whose declared type is another config is built from the nested mapping, which
+    is how the network's settings are read from the ``architecture`` block. A class with a
+    seed field that the mapping leaves out takes the project seed.
+
+    Raises:
+        ValueError: A field the class declares has no value, or the mapping holds a name
+            the class does not have. Both are mistakes worth reporting rather than
+            silently taking a default for.
+    """
+    hints = get_type_hints(cls)
+    declared = {field.name for field in fields(cls)}
+
+    unknown = set(data) - declared
+    if unknown:
+        raise ValueError(f"{cls.__name__} has no setting named {', '.join(sorted(unknown))}")
+
+    missing = declared - set(data)
+    seed_field = _seed_field(cls)
+    if seed_field in missing:
+        data = {**data, seed_field: project["seed"]}
+        missing.discard(seed_field)
+    if missing:
+        raise ValueError(f"{cls.__name__} needs a value for {', '.join(sorted(missing))}")
+
+    values = {}
+    for field in fields(cls):
+        hint = hints[field.name]
+        value = data[field.name]
+        if dataclasses.is_dataclass(hint):
+            values[field.name] = _build(hint, value, project)
+        else:
+            values[field.name] = _coerce(hint, value)
+    return cls(**values)
+
+
+def _job_file(name, path):
+    """The settings file to read: the path given, or the shipped file of that name."""
+    return config_path(name) if path is None else Path(path)
+
+
+def _project_of(file):
+    """The project settings beside a job file, read from the same directory."""
+    return _read(file.parent / PROJECT_FILE)
+
+
+@lru_cache(maxsize=None)
+def load_project_seed(path=None) -> int:
+    """The seed two jobs share.
+
+    Args:
+        path (str | Path | None): A project file to read instead of the shipped one.
+    """
+    return _read(config_path("project") if path is None else Path(path))["seed"]
+
+
+@lru_cache(maxsize=None)
+def load_train(path=None) -> TrainConfig:
+    """A training run's settings.
+
+    Args:
+        path (str | Path | None): A job file to read instead of ``configs/train.yaml``.
+            The project file is read from the same directory.
+    """
+    file = _job_file("train", path)
+    return _build(TrainConfig, _read(file), _project_of(file))
+
+
+@lru_cache(maxsize=None)
+def load_nmf(path=None) -> NmfConfig:
+    """The decomposition's settings, from the ``nmf`` block of a job file.
+
+    Args:
+        path (str | Path | None): A job file to read instead of ``configs/unmix.yaml``.
+    """
+    file = _job_file("unmix", path)
+    return _build(NmfConfig, _read(file)["nmf"], _project_of(file))
+
+
+@lru_cache(maxsize=None)
+def load_estimator(path=None) -> EstimatorConfig:
+    """The phase-count bounds, from the ``estimator`` block of a job file.
+
+    Args:
+        path (str | Path | None): A job file to read instead of ``configs/unmix.yaml``.
+    """
+    file = _job_file("unmix", path)
+    return _build(EstimatorConfig, _read(file)["estimator"], _project_of(file))
+
+
+#: The shipped settings, read once when this module is first imported. A caller with no
+#: reason to name another file uses these rather than building its own.
+PROJECT_SEED = load_project_seed()
+TRAIN_CONFIG = load_train()
+CNN_CONFIG = TRAIN_CONFIG.architecture
+NMF_CONFIG = load_nmf()
+ESTIMATOR_CONFIG = load_estimator()

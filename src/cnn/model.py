@@ -4,7 +4,7 @@ from keras.initializers import RandomNormal
 import numpy as np
 from keras import optimizers
 
-from src.config import CnnConfig
+from src.config import CNN_CONFIG, CnnConfig
 
 def CNN_Model(num_classes, input_size, cfg=None):
     """Builds and compiles the convolutional model.
@@ -13,14 +13,14 @@ def CNN_Model(num_classes, input_size, cfg=None):
         num_classes (int): Number of output classes, so the width of the final dense layer.
         input_size (int): Number of points on the standardised wavenumber axis.
         cfg (CnnConfig, optional): The architecture and optimiser settings. Defaults to
-            CnnConfig(), which is the architecture this model was built with before the
-            settings became arguments.
+            ``CNN_CONFIG``, the architecture in ``configs/train.yaml``, which is what this
+            model was built with before the settings became arguments.
 
     Returns:
         The compiled Keras model.
     """
     if cfg is None:
-        cfg = CnnConfig()
+        cfg = CNN_CONFIG
 
     inputs = Input(shape=(input_size,1))
     initializer = RandomNormal(mean=0.0, stddev=np.sqrt(cfg.initializer_variance))
@@ -64,14 +64,14 @@ def CNN_Model_Liu(num_classes, input_size, cfg=None):
         num_classes (int): Number of output classes, so the width of the final dense layer.
         input_size (int): Number of points on the standardised wavenumber axis.
         cfg (CnnConfig, optional): The architecture and optimiser settings. Defaults to
-            CnnConfig(), which both models are built from. Its ``negative_slope`` is the
-            paper's alpha, which the paper leaves without a value.
+            ``CNN_CONFIG``, which both models are built from. Its ``negative_slope`` is
+            the paper's alpha, which the paper leaves without a value.
 
     Returns:
         The compiled Keras model.
     """
     if cfg is None:
-        cfg = CnnConfig()
+        cfg = CNN_CONFIG
 
     inputs = Input(shape=(input_size,1))
     initializer = RandomNormal(mean=0.0, stddev=np.sqrt(cfg.initializer_variance))

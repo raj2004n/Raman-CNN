@@ -1,0 +1,26 @@
+# What a decomposition of a preprocessed cube runs with, and the bounds the phase-count
+# estimate is judged by. See ``NmfConfig`` and ``EstimatorConfig`` in ``src/config.py``
+# for what each setting means.
+#
+# The decomposition's seed is not here. It comes from ``project.yaml`` beside this file,
+# so an unmixing and a training run share the one number; name ``random_state`` below to
+# override it. With the ``nndsvda`` initialisation it does not change the result, since
+# that initialisation is computed from the data rather than drawn.
+
+nmf:
+  init: nndsvda
+  solver: cd
+  beta_loss: frobenius
+  tol: 1.0e-4
+  max_iter: 10000
+  alpha_W: 0.0
+  alpha_H: same
+  l1_ratio: 0.0
+  verbose: 0
+  shuffle: false
+
+# Each bound is exclusive at its own limit, so the value named here is still kept.
+estimator:
+  reject_above: 10
+  min_votes: 2
+  hfc_tolerance: 2

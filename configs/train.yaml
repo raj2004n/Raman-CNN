@@ -1,0 +1,45 @@
+# One training run: the data it reads, the axis it puts every spectrum on, how it
+# augments the training half and which network it builds. See ``TrainConfig`` in
+# ``src/config.py`` for what each setting means.
+#
+# The seed is not here. It comes from ``project.yaml`` beside this file, so a training
+# run and an unmixing share the one number; name ``seed`` below to override it.
+
+dataset: ~/Desktop/raman_data
+folders:
+  - excellent_unoriented
+  - fair_unoriented
+file_pattern: "*Raman_Data_RAW*.txt"
+unconfirmed_status: "The identification of this mineral is not yet confirmed"
+max_wavenumber: 1600.0
+
+input_size: 7722
+x_min: 26.288
+x_max: 1570.488
+
+epochs: 50
+n_shift: 1
+n_noise: 1
+shift_samples: 25
+noise_fraction: 0.02
+
+model: liu
+name: null
+track: true
+
+# The shape and the optimiser of the convolutional model. ``negative_slope`` is the
+# paper's alpha, which the paper leaves without a value, so it carries the 0.01 of Maas
+# et al., the reference the paper cites for the function. ``initializer_variance`` is a
+# variance, and the initialiser is built with its square root as the standard deviation.
+architecture:
+  conv_filters: [16, 32, 64]
+  conv_kernel_sizes: [21, 11, 5]
+  pool_size: 2
+  dense_units: 2048
+  dropout: 0.5
+  negative_slope: 0.01
+  initializer_variance: 0.05
+  learning_rate: 0.001
+  beta_1: 0.9
+  beta_2: 0.999
+  epsilon: 1.0e-08

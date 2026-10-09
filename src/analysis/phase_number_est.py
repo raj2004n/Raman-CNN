@@ -8,7 +8,7 @@ from pysptools import material_count
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
-from src.config import EstimatorConfig
+from src.config import ESTIMATOR_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -282,15 +282,15 @@ def estimate_phase_number(hsi_cube, cfg=None):
     Args:
         hsi_cube: The cube to estimate from.
         cfg (EstimatorConfig, optional): The bounds to apply. Defaults to
-            EstimatorConfig(), whose values are the ones this rule used to spell out
-            in its own body.
+            ``ESTIMATOR_CONFIG``, the bounds in ``configs/unmix.yaml``, which are the
+            values this rule used to spell out in its own body.
 
     Returns:
         PhaseEstimate: the count, which is None when the methods did not agree on
         one, the confidence, and every method's report.
     """
     if cfg is None:
-        cfg = EstimatorConfig()
+        cfg = ESTIMATOR_CONFIG
 
     pipeline_pca = rp.preprocessing.Pipeline([
     rp.preprocessing.despike.WhitakerHayes(),

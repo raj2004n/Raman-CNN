@@ -69,6 +69,7 @@ pyparsing==3.3.3
 pysptools==0.15.0
 pytest==9.1.1
 python-dateutil==2.9.0.post0
+PyYAML==6.0.3
 ramanspy==0.2.10
 renishawWiRE==0.1.16
 requests==2.34.2

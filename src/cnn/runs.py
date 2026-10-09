@@ -62,6 +62,7 @@ RECORDED_PACKAGES = (
     "ramanspy",
     "kneed",
     "pysptools",
+    "pyyaml",
     "matplotlib",
     "pandas",
     "pydot",

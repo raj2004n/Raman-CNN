@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from src.cnn import cnn_preprocessing as pre
-from src.config import TrainConfig
+from src.config import TRAIN_CONFIG
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -220,4 +220,4 @@ def test_the_check_above_would_notice_a_draw(monkeypatch, tmp_path):
 
 def test_the_config_default_is_a_seed():
     """A default of None would leave the shipped configuration as unrepeatable as before."""
-    assert isinstance(TrainConfig.seed, int)
+    assert isinstance(TRAIN_CONFIG.seed, int)

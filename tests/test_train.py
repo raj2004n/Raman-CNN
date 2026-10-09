@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import ramanspy as rp
 
-from src.config import CnnConfig, TrainConfig
+from src.config import CNN_CONFIG, TRAIN_CONFIG, CnnConfig, config_path
 from src.cnn import runs
 from src.cnn import train as train_module
 from src.data import rruff
@@ -50,21 +50,21 @@ def test_the_command_line_defaults_are_the_config_defaults():
     """The help text and the code cannot disagree about the defaults, since both read them."""
     args = train_module.parse_args([])
 
-    assert args.dataset == TrainConfig.dataset
-    assert args.folders == list(TrainConfig.folders)
-    assert args.input_size == TrainConfig.input_size
-    assert args.x_min == TrainConfig.x_min
-    assert args.x_max == TrainConfig.x_max
-    assert args.epochs == TrainConfig.epochs
-    assert args.n_shift == TrainConfig.n_shift
-    assert args.n_noise == TrainConfig.n_noise
-    assert args.shift_samples == TrainConfig.shift_samples
-    assert args.noise_fraction == TrainConfig.noise_fraction
-    assert args.seed == TrainConfig.seed
-    assert args.model == TrainConfig.model
-    assert args.negative_slope == CnnConfig.negative_slope
+    assert args.dataset == TRAIN_CONFIG.dataset
+    assert args.folders == list(TRAIN_CONFIG.folders)
+    assert args.input_size == TRAIN_CONFIG.input_size
+    assert args.x_min == TRAIN_CONFIG.x_min
+    assert args.x_max == TRAIN_CONFIG.x_max
+    assert args.epochs == TRAIN_CONFIG.epochs
+    assert args.n_shift == TRAIN_CONFIG.n_shift
+    assert args.n_noise == TRAIN_CONFIG.n_noise
+    assert args.shift_samples == TRAIN_CONFIG.shift_samples
+    assert args.noise_fraction == TRAIN_CONFIG.noise_fraction
+    assert args.seed == TRAIN_CONFIG.seed
+    assert args.model == TRAIN_CONFIG.model
+    assert args.negative_slope == CNN_CONFIG.negative_slope
     assert args.name is None
-    assert args.track == TrainConfig.track
+    assert args.track == TRAIN_CONFIG.track
 
 
 def test_the_command_line_can_over_rule_every_default():
@@ -88,6 +88,22 @@ def test_the_command_line_can_over_rule_every_default():
     assert args.negative_slope == 0.3
     assert args.name == "trial"
     assert args.track is False
+
+
+def test_the_command_line_reads_the_settings_file_it_is_given(tmp_path):
+    """``--config`` is the base every flag overrides, so a setting no flag offers comes from it.
+
+    The file names the same settings as the shipped one, with the epoch count changed, and
+    the project file is copied beside it: a job file takes its seed from its own directory.
+    """
+    source = config_path("train")
+    (tmp_path / "project.yaml").write_text(config_path("project").read_text())
+    (tmp_path / "train.yaml").write_text(source.read_text().replace("epochs: 50", "epochs: 7"))
+
+    args = train_module.parse_args(["--config", str(tmp_path / "train.yaml")])
+
+    assert args.epochs == 7
+    assert args.dataset == TRAIN_CONFIG.dataset, "a setting the file kept is unchanged"
 
 
 class _FakeModel:
@@ -259,7 +275,7 @@ def training(monkeypatch):
 
 def test_a_run_takes_its_dataset_and_axis_from_the_config(training):
     """The folders, the point count and the wavenumber range all come from the config."""
-    cfg = replace(TrainConfig(), dataset=OTHER_DATASET, folders=OTHER_FOLDERS, input_size=1200,
+    cfg = replace(TRAIN_CONFIG, dataset=OTHER_DATASET, folders=OTHER_FOLDERS, input_size=1200,
                   x_min=OTHER_RANGE[0], x_max=OTHER_RANGE[1], epochs=5, n_shift=2, n_noise=4,
                   shift_samples=7, noise_fraction=0.05, name="trial")
 
@@ -267,8 +283,8 @@ def test_a_run_takes_its_dataset_and_axis_from_the_config(training):
 
     assert training["archive"]["root"] == OTHER_DATASET
     assert training["archive"]["folders"] == OTHER_FOLDERS
-    assert training["archive"]["pattern"] == TrainConfig.file_pattern
-    assert training["screen"]["max_wavenumber"] == TrainConfig.max_wavenumber
+    assert training["archive"]["pattern"] == TRAIN_CONFIG.file_pattern
+    assert training["screen"]["max_wavenumber"] == TRAIN_CONFIG.max_wavenumber
     assert [call["target_length"] for call in training["standardise"]] == [1200, 1200]
     assert {(call["x_min"], call["x_max"]) for call in training["standardise"]} == {OTHER_RANGE}
     assert training["augment"]["n_shift"] == 2 and training["augment"]["n_noise"] == 4
@@ -280,7 +296,7 @@ def test_a_run_takes_its_dataset_and_axis_from_the_config(training):
 
 def test_the_augmentation_is_grouped_by_substance(training):
     """Every spectrum of a mineral at one wavelength is a substance the mixtures are drawn from."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     substances = training["augment"]["substances"]
     assert substances == ["quartz @ 532 nm", "calcite @ 532 nm"], (
@@ -295,7 +311,7 @@ def test_the_fit_is_not_given_a_held_out_set_to_stop_on(training):
     the spectra the accuracy is later reported on, so the fit is given neither a validation
     set nor a callback that reads one. The one callback it is given only times the epochs.
     """
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", epochs=5))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", epochs=5))
 
     fitted = training["model"].fitted
     assert "validation_data" not in fitted
@@ -310,7 +326,7 @@ def test_a_run_records_the_axis_and_length_it_trained_on(training):
     these assertions are about the same object rather than about a list of arguments that
     could drift from it.
     """
-    cfg = replace(TrainConfig(), dataset=OTHER_DATASET, input_size=1200,
+    cfg = replace(TRAIN_CONFIG, dataset=OTHER_DATASET, input_size=1200,
                   x_min=OTHER_RANGE[0], x_max=OTHER_RANGE[1], name="trial")
 
     manifest = train_module.train(cfg)
@@ -336,14 +352,14 @@ def test_the_run_directory_is_there_before_the_run_writes_into_it(training):
     directory only when the manifest was saved left that run failing on the plot with no
     such file or directory.
     """
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     assert training["run_dir"].created == [{"parents": True, "exist_ok": True}]
 
 
 def test_the_score_is_measured_on_the_held_out_spectra(training):
     """The accuracy a report quotes is the model's on the spectra it did not train on."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     scored = training["model"].scored
     assert len(scored) == 1, "one evaluation per run, on the test split"
@@ -358,7 +374,7 @@ def test_one_seeded_generator_carries_the_whole_data_side(training):
     Two generators seeded the same way would give the same numbers here, but the run would
     then be splitting and augmenting from separate streams while the record named one seed.
     """
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", seed=99))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", seed=99))
 
     rng = training["rng"]
     assert isinstance(rng, np.random.Generator)
@@ -371,7 +387,7 @@ def test_the_held_out_spectra_follow_the_config_seed(training):
     This is the draw that decides which spectra the reported accuracy was measured on, so
     it is the one a replay has to reproduce.
     """
-    cfg = replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", seed=99)
+    cfg = replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", seed=99)
 
     train_module.train(cfg)
     first = tuple(training["split"][1])
@@ -393,14 +409,14 @@ def test_the_framework_seed_is_the_config_seed(training):
     Without this, two runs of the same config would share a dataset and a split and still
     produce different models, which is the case the identity check exists to rule out.
     """
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", seed=4))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", seed=4))
 
     assert training["seeds"] == [4]
 
 
 def test_the_run_is_mirrored_into_mlflow_under_its_own_name(training):
     """The tracked copy is named after the run directory, so one search finds the other."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     assert training["tracking"]["run_name"] == "trial"
     assert training["tracked"].logged["metrics"] == {"test_loss": 0.25, "test_accuracy": 0.75}
@@ -408,7 +424,7 @@ def test_the_run_is_mirrored_into_mlflow_under_its_own_name(training):
 
 def test_the_run_logs_the_split_sizes_and_the_class_balance(training):
     """The split's sizes and the per-class weights are facts of the run, not of the config."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     logged = training["tracked"].logged
     assert logged["counts"] == {"n_train": 2, "n_test": 2, "n_augmented": 2}, (
@@ -420,7 +436,7 @@ def test_the_run_logs_the_split_sizes_and_the_class_balance(training):
 
 def test_the_run_names_the_spectra_it_held_out(training):
     """The digests pin the dataset, not the split, so the held-out spectra are logged by name."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     held_out = training["tracked"].logged["held_out"]
     assert {entry["substance"] for entry in held_out} == {"quartz @ 532 nm", "calcite @ 532 nm"}
@@ -431,7 +447,7 @@ def test_the_run_names_the_spectra_it_held_out(training):
 
 def test_the_run_scores_the_held_out_spectra_class_by_class(training):
     """A single accuracy hides which classes carry it, so the per-class report is logged too."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     scores = training["tracked"].logged["scores"]
     assert set(scores["per_class"]) == {"calcite", "quartz"}
@@ -441,7 +457,7 @@ def test_the_run_scores_the_held_out_spectra_class_by_class(training):
 
 def test_the_run_logs_how_long_the_fit_took(training):
     """Cost is recorded beside the score: the epoch timer is read off after the fit returns."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     total, per_epoch = training["tracked"].logged["durations"]
     assert total >= 0.0
@@ -450,19 +466,19 @@ def test_the_run_logs_how_long_the_fit_took(training):
 
 def test_the_config_decides_whether_a_run_is_tracked(training):
     """A run told not to track still writes its directory, and asks for no tracked run."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", track=False))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", track=False))
 
     assert training["tracking"]["enabled"] is False
 
 
 def test_the_config_picks_which_architecture_is_built(training):
     """Same data, same seed, two networks: the name in the config is what chooses."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
-    assert TrainConfig.model == "liu", "the paper's network stays the default"
+    assert TRAIN_CONFIG.model == "liu", "the paper's network stays the default"
     assert training["model_args"]["model"] == "liu"
 
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", model="legacy"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", model="legacy"))
 
     assert training["model_args"]["model"] == "legacy"
 
@@ -470,7 +486,7 @@ def test_the_config_picks_which_architecture_is_built(training):
 def test_an_architecture_that_is_not_built_is_refused_before_the_data_is_read(training):
     """A name no builder has fails on the config, not part way through a run."""
     with pytest.raises(ValueError, match="not an architecture this framework builds"):
-        train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial", model="lenet"))
+        train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", model="lenet"))
 
     assert "archive" not in training, "the refusal comes before anything is read"
 
@@ -481,7 +497,7 @@ def test_the_architecture_the_model_is_built_from_is_the_one_the_run_names(train
     A config built where it is logged, rather than where the model is built, is a second
     object whose agreement with the first lasts only as long as the defaults do.
     """
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     arch = training["model_args"]["arch"]
     assert isinstance(arch, CnnConfig), "the builder is handed the architecture to build from"
@@ -502,7 +518,7 @@ def test_the_architecture_the_command_line_names_reaches_the_model(training):
 
 def test_the_model_diagram_stays_out_of_the_tracked_run(training):
     """The layer list travels as data, so the picture of the same thing is not uploaded."""
-    train_module.train(replace(TrainConfig(), dataset=OTHER_DATASET, name="trial"))
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     assert training["tracked"].logged["files"] == [
         runs.MANIFEST_NAME, runs.TRAINING_CURVES_NAME

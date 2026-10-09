@@ -24,7 +24,7 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 
 #: Import names that are not their distribution name. Only the exceptions belong here;
 #: everything else is looked up under the name it is imported as.
-IMPORT_TO_DISTRIBUTION = {"sklearn": "scikit-learn"}
+IMPORT_TO_DISTRIBUTION = {"sklearn": "scikit-learn", "yaml": "pyyaml"}
 
 #: Directories whose imports have to be declared. The notebooks are deliberately not in
 #: this list: they are an exploratory record rather than part of the framework, and the

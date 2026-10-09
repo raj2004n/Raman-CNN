@@ -8,7 +8,7 @@ Three jobs here:
   a missing estimate, and the bounds. The rule changed on purpose, so its tests
   state what the new behaviour is rather than recording the old one.
 * Pin where the bounds live, since they are fields on ``EstimatorConfig`` now and a
-  change to a default there is a change to what every run decides.
+  change to a value in ``configs/unmix.yaml`` is a change to what every run decides.
 
 The method values are read by calling the private helpers directly rather than by
 parsing the report, and the module's report goes through ``logging``, which is silent
@@ -17,7 +17,7 @@ unless a caller configures it, so a run of this file stays readable on its own.
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 
 import numpy as np
 import pytest
@@ -25,7 +25,7 @@ import ramanspy as rp
 
 from src.analysis import phase_number_est
 from src.analysis.phase_number_est import MethodEstimate
-from src.config import PROJECT_SEED, EstimatorConfig, NmfConfig
+from src.config import ESTIMATOR_CONFIG, NMF_CONFIG, PROJECT_SEED
 from tests import synthetic
 
 N_COMPONENTS = 3
@@ -160,7 +160,7 @@ def test_a_rejection_leaves_the_other_methods_to_decide(monkeypatch, raw_cube, g
 
 def test_the_bound_rejects_only_above_its_limit():
     """The comparison is exclusive, so the limit itself is still an estimate."""
-    cfg = EstimatorConfig()
+    cfg = ESTIMATOR_CONFIG
 
     assert phase_number_est._check_bound("PCA 80%", cfg.reject_above, cfg).votes
     assert "above the limit of 10" in phase_number_est._check_bound("PCA 80%", cfg.reject_above + 1, cfg).rejected
@@ -173,7 +173,7 @@ def test_the_bound_can_be_moved_by_a_caller(monkeypatch, raw_cube):
     reports 4 phases by default reports that the count is undetermined instead.
     """
     np.random.seed(synthetic.FIXTURE_SEED)
-    estimate = phase_number_est.estimate_phase_number(raw_cube, EstimatorConfig(reject_above=3))
+    estimate = phase_number_est.estimate_phase_number(raw_cube, replace(ESTIMATOR_CONFIG, reject_above=3))
 
     assert estimate.votes[0].value is None
     assert "the estimate of 4 is above the limit of 3" in estimate.votes[0].rejected
@@ -207,7 +207,7 @@ def test_the_bound_seen_from_the_answer(monkeypatch, raw_cube, golden):
 
 def test_the_consistency_check_rejects_a_gap_at_its_tolerance():
     """The NW-HFC estimate has to be within the tolerance of the largest PCA estimate."""
-    cfg = EstimatorConfig()
+    cfg = ESTIMATOR_CONFIG
     surviving = [MethodEstimate("PCA 80%", 5)]
 
     assert phase_number_est._consistent_with_pca("NW-HFC", np.array([6]), surviving, cfg).votes
@@ -223,7 +223,7 @@ def test_the_consistency_check_compares_against_the_largest_pca_estimate():
     larger and not within the tolerance of the smaller, so which one is used decides
     whether the method votes.
     """
-    cfg = EstimatorConfig()
+    cfg = ESTIMATOR_CONFIG
     surviving = [MethodEstimate("PCA 80%", 5), MethodEstimate("PCA elbow", 3)]
 
     assert phase_number_est._consistent_with_pca("NW-HFC", np.array([6]), surviving, cfg).votes
@@ -236,7 +236,7 @@ def test_the_consistency_check_starts_from_the_mean_of_the_pca_estimates():
     with what the PCA methods found on average, and the candidate nearest the largest
     of them can be a count nothing else is anywhere near.
     """
-    cfg = EstimatorConfig()
+    cfg = ESTIMATOR_CONFIG
     surviving = [MethodEstimate("PCA 80%", 9), MethodEstimate("PCA elbow", 3)]
 
     chosen = phase_number_est._consistent_with_pca("NW-HFC", np.array([4, 10]), surviving, cfg)
@@ -250,7 +250,7 @@ def test_combine_takes_the_largest_estimate_that_survived():
     """The rule the estimator replaced, stated on its own rather than through a cube."""
     votes = [MethodEstimate("a", 3), MethodEstimate("b", 5), MethodEstimate("c", 4)]
 
-    estimate = phase_number_est.combine(votes, EstimatorConfig())
+    estimate = phase_number_est.combine(votes, ESTIMATOR_CONFIG)
 
     assert estimate.n == 5
     assert estimate.confidence == "low", "three different numbers, so no two agree"
@@ -268,7 +268,7 @@ def test_combine_needs_the_minimum_number_of_votes():
         MethodEstimate("b", None, "the estimate of 40 is above the limit of 10"),
     ]
 
-    estimate = phase_number_est.combine(votes, EstimatorConfig())
+    estimate = phase_number_est.combine(votes, ESTIMATOR_CONFIG)
 
     assert estimate.n is None
     assert estimate.confidence == "undetermined"
@@ -283,7 +283,7 @@ def test_combine_decides_once_the_minimum_is_met():
         MethodEstimate("c", None, "the method produced no estimate"),
     ]
 
-    estimate = phase_number_est.combine(votes, EstimatorConfig())
+    estimate = phase_number_est.combine(votes, ESTIMATOR_CONFIG)
 
     assert estimate.n == 3
     assert estimate.confidence == "moderate"
@@ -293,17 +293,17 @@ def test_combine_reads_the_minimum_from_the_config():
     """The minimum is a field, so a caller who wants to decide from one method can."""
     votes = [MethodEstimate("a", 3)]
 
-    assert phase_number_est.combine(votes, EstimatorConfig(min_votes=1)).n == 3
-    assert phase_number_est.combine(votes, EstimatorConfig()).n is None
+    assert phase_number_est.combine(votes, replace(ESTIMATOR_CONFIG, min_votes=1)).n == 3
+    assert phase_number_est.combine(votes, ESTIMATOR_CONFIG).n is None
 
 
 def test_the_estimator_config_holds_the_bounds_that_were_in_the_rule():
-    """The defaults are the values that stood in the body of the combination rule.
+    """The shipped bounds are the values that stood in the body of the combination rule.
 
-    Pinned as a whole, so a bound cannot be added, renamed or dropped here without
-    this failing: a new field changes what every run decides, so it is worth a look.
+    Pinned as a whole, so a bound cannot be added, renamed or dropped in the settings file
+    without this failing: a new field changes what every run decides, so it is worth a look.
     """
-    cfg = EstimatorConfig()
+    cfg = ESTIMATOR_CONFIG
 
     assert [field.name for field in fields(cfg)] == ["reject_above", "min_votes", "hfc_tolerance"]
     assert (cfg.reject_above, cfg.min_votes, cfg.hfc_tolerance) == (10, 2, 2)
@@ -337,8 +337,9 @@ def test_a_variance_curve_with_no_knee_survives_the_method(monkeypatch, raw_cube
 def test_nmf_phase_spectra_are_pinned(raw_cube, golden):
     """The NMF end members, with the settings the viewer uses.
 
-    The settings come from ``NmfConfig``, which is where the viewer reads them, so
-    changing a default there moves this snapshot rather than passing unnoticed.
+    The settings come from ``NmfConfig``, whose values are in ``configs/unmix.yaml`` and
+    which is where the viewer reads them, so changing a value there moves this snapshot
+    rather than passing unnoticed.
     Running the decomposition directly rather than through the viewer keeps the
     figures out of it; the viewer passing its config on is covered separately.
 
@@ -348,7 +349,7 @@ def test_nmf_phase_spectra_are_pinned(raw_cube, golden):
     otherwise open setting explicit without changing what is decomposed. That was
     checked rather than assumed, which is why the value is pinned here.
     """
-    settings = NmfConfig().as_kwargs(N_COMPONENTS)
+    settings = NMF_CONFIG.as_kwargs(N_COMPONENTS)
     pipeline = rp.preprocessing.Pipeline(
         [
             rp.preprocessing.despike.WhitakerHayes(),
@@ -366,7 +367,7 @@ def test_nmf_phase_spectra_are_pinned(raw_cube, golden):
 
 
 def test_the_nmf_config_holds_the_settings_the_viewer_used_to_inline():
-    """The defaults are the values that were in the viewer's dictionary.
+    """The shipped settings are the values that were in the viewer's dictionary.
 
     Pinned as a whole mapping rather than key by key, so a renamed or dropped setting
     is a failure here instead of a kwarg that silently stops being passed.
@@ -376,7 +377,7 @@ def test_the_nmf_config_holds_the_settings_the_viewer_used_to_inline():
     pinned end members above did not move; what changed is that the setting is now
     written down, so the seed a result came from is not something the process decides.
     """
-    assert NmfConfig().as_kwargs(3) == {
+    assert NMF_CONFIG.as_kwargs(3) == {
         "n_components": 3,
         "init": "nndsvda",
         "solver": "cd",

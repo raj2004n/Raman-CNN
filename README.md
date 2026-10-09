@@ -41,12 +41,13 @@ Raman surface mapping produces large volumes of spectral data - hundreds to thou
 ```
 .
 ├── app/                   # The browser interface: HTTP routes, jobs and the front end
+├── configs/               # Settings files: one YAML per job, plus the shared seed
 ├── src/
 │   ├── analysis/          # Phase number estimation (PCA, NWHFC)
 │   ├── cnn/               # CNN model, training, evaluation, and prediction
 │   ├── data/              # Data loading and grid utilities
 │   ├── visualisation/     # Heatmap, phase decomposition, and prediction viewers
-│   ├── config.py          # Frozen configs: seed, NMF, estimator and training settings
+│   ├── config.py          # The config schema, and the loader that reads configs/*.yaml
 │   ├── logs.py            # The one place logging is configured, called by entry points
 │   └── paths.py           # Repository, artifact and output directories
 ├── artifacts/
@@ -134,6 +135,34 @@ that has to be on the system as well as the `pydot` package pip installs:
 ```bash
 sudo apt install graphviz
 ```
+
+---
+
+## Configuration
+
+The settings a job runs with live in YAML files under `configs/`, so changing what a run
+uses is changing a value rather than editing code:
+
+| File | Holds |
+| :--- | :--- |
+| `configs/project.yaml` | The seed that training and decomposition share |
+| `configs/train.yaml` | One training run, with the network under `architecture` |
+| `configs/unmix.yaml` | The decomposition under `nmf`, the phase-count bounds under `estimator` |
+
+`src/config.py` holds the schema for each: a frozen dataclass per file section with a name
+and a type for every setting, and the loader that reads a file into one. A setting a file
+leaves out is an error rather than a silent default. The seed is the exception: a job file
+that does not name its own takes the one from `project.yaml` beside it, so the number a
+training run and an unmixing are repeatable from stays the same.
+
+Training reads `configs/train.yaml` by default and takes `--config PATH` to read another,
+so a second dataset or a second network is a second file rather than an edit:
+
+```bash
+.venv/bin/python -m src.cnn.train --config configs/train.yaml --epochs 100
+```
+
+Every flag is an override on the file, so a setting no flag offers is still read from it.
 
 ---
 

@@ -1,0 +1,8 @@
+# The seed both jobs start from.
+#
+# A training run draws from it to hold out one spectrum per class, to augment the rest
+# and to set the network's initial weights. An unmixing takes it as the decomposition's
+# random_state. Both are quoted for the same reason: a number is only defensible if the
+# run behind it can be repeated. It is written once here rather than in each job file so
+# the two cannot drift apart, and a job file that names its own seed field overrides it.
+seed: 20260924

@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 from matplotlib import colormaps
 from .theme import apply_theme
 from src.analysis.phase_number_est import estimate_phase_number
-from src.config import NmfConfig
+from src.config import NMF_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,8 @@ def show_spectra_ext_viewer(hsi_cube, n_components=None, start=None, end=None, n
             the estimator's report is the whole result and nothing is unmixed.
         start, end: Wavenumber bounds to crop to before unmixing. Either may be None.
         nmf_config (NmfConfig, optional): The decomposition settings. Defaults to
-            NmfConfig(), whose values are the ones this viewer used to inline.
+            ``NMF_CONFIG``, the settings in ``configs/unmix.yaml``, which are the values
+            this viewer used to inline.
     """
     apply_theme()
 
@@ -44,7 +45,7 @@ def show_spectra_ext_viewer(hsi_cube, n_components=None, start=None, end=None, n
         logger.info("Estimated %s phases with %s confidence.", n_components, estimate.confidence)
 
     if nmf_config is None:
-        nmf_config = NmfConfig()
+        nmf_config = NMF_CONFIG
     nmf = rp.analysis.decompose.NMF(**nmf_config.as_kwargs(n_components))
     
     # smoothing distorts potential baseline correction
