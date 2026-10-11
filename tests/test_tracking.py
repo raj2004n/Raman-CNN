@@ -118,10 +118,11 @@ def test_a_run_without_mlflow_is_inert(monkeypatch, caplog):
     with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         assert tracked.tracked is False
         assert tracked.run_id is None
-        tracked.log_history(types.SimpleNamespace(history={"loss": [1.0]}))
+        tracked.log_history([types.SimpleNamespace(history={"loss": [1.0]})])
         tracked.log_metrics({"test_loss": 0.5})
         tracked.log_manifest(types.SimpleNamespace())
-        tracked.log_data({"n_train": 1}, {"quartz": {}})
+        tracked.log_data({"n_folds": 2}, {"1": {"quartz": {}}})
+        tracked.log_folds([{"fold": 1, "test_accuracy": 0.5}])
         tracked.log_class_scores({"macro": {}})
         tracked.log_held_out([{"substance": "quartz @ 532 nm"}])
         tracked.log_durations(1.0, [0.5])
@@ -238,18 +239,39 @@ def test_a_run_with_no_architecture_given_logs_its_settings_alone(fake_mlflow):
 
 
 def test_the_history_is_logged_one_epoch_at_a_time(fake_mlflow):
-    """The tracked curve and training_curves.png are drawn from the same values."""
-    history = types.SimpleNamespace(history={"loss": [1.0, 0.5], "accuracy": [0.2, 0.8]})
+    """The tracked curve and training_curves.png are drawn from the same values.
+
+    Each fold's epochs carry the fold's number in the metric name, because the folds stop after
+    different numbers of epochs and one key would have the later fold overwrite the earlier one
+    at every epoch the two share.
+    """
+    first = types.SimpleNamespace(history={"loss": [1.0, 0.5], "accuracy": [0.2, 0.8]})
+    second = types.SimpleNamespace(history={"loss": [0.9], "accuracy": [0.3]})
 
     with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
-        tracked.log_history(history)
+        tracked.log_history([first, second])
 
     assert fake_mlflow.metrics == [
-        ("loss", 1.0, 0),
-        ("loss", 0.5, 1),
-        ("accuracy", 0.2, 0),
-        ("accuracy", 0.8, 1),
+        ("fold1_loss", 1.0, 0),
+        ("fold1_loss", 0.5, 1),
+        ("fold1_accuracy", 0.2, 0),
+        ("fold1_accuracy", 0.8, 1),
+        ("fold2_loss", 0.9, 0),
+        ("fold2_accuracy", 0.3, 0),
     ]
+
+
+def test_the_fold_scores_are_logged_beside_the_mean(fake_mlflow):
+    """Folds that agree and folds that do not carry the same mean, so the fold rows travel too."""
+    folds = [
+        {"fold": 1, "test_accuracy": 0.8, "n_augmented": 900},
+        {"fold": 2, "test_accuracy": 0.2, "n_augmented": 880},
+    ]
+
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
+        tracked.log_folds(folds)
+
+    assert (tracking.FOLD_SCORES_ARTIFACT, folds) in fake_mlflow.dicts
 
 
 def test_the_score_and_the_manifest_digests_are_logged(fake_mlflow):
@@ -325,16 +347,16 @@ def test_the_package_versions_are_uploaded_from_the_manifest(fake_mlflow):
     assert (tracking.PACKAGE_VERSIONS_ARTIFACT, versions) in fake_mlflow.dicts
 
 
-def test_the_split_sizes_and_the_class_balance_are_logged(fake_mlflow):
-    """How the split balanced the classes is a fact about the run that no setting states."""
-    counts = {"n_train": 300, "n_test": 12, "n_augmented": 900}
-    balance = {"quartz": {"train_count": 150, "augmented_count": 450, "weight": 1.0}}
+def test_the_data_sizes_and_the_class_balance_are_logged(fake_mlflow):
+    """How much data the run read, and how each fold balanced the classes, are facts no setting states."""
+    counts = {"n_folds": 5, "n_spectra": 300, "n_classes": 40}
+    balance = {"1": {"quartz": {"train_count": 150, "augmented_count": 450, "weight": 1.0}}}
 
     with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_data(counts, balance)
 
-    assert fake_mlflow.params["n_train"] == "300"
-    assert fake_mlflow.params["n_augmented"] == "900"
+    assert fake_mlflow.params["n_folds"] == "5"
+    assert fake_mlflow.params["n_spectra"] == "300"
     assert (tracking.CLASS_BALANCE_ARTIFACT, balance) in fake_mlflow.dicts
 
 

@@ -20,6 +20,13 @@ input_size: 1392
 x_min: 200.0
 x_max: 1591.0
 
+# The spectra are dealt into ``folds`` folds, each fold holds out a share of every class and is
+# fitted on the rest, and the score the run reports is the mean over the folds with the spread
+# beside it. Every spectrum is held out in exactly one fold, so the mean is a score over the
+# whole screened set rather than over one draw of it. Five is the paper's number, and the run
+# takes about that many times as long.
+folds: 5
+
 # The fit watches a slice of its own training half and ends itself when the loss on that
 # slice stops improving, which is the paper's protocol. ``epochs`` is therefore a cap and not
 # the schedule. ``validation_fraction`` is the share of the training half the slice takes,

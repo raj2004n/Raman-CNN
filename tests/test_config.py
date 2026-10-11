@@ -53,6 +53,7 @@ def test_the_shipped_files_hold_the_values_the_framework_runs_with():
     assert config.TRAIN_CONFIG.input_size == 1392
     assert (config.TRAIN_CONFIG.x_min, config.TRAIN_CONFIG.x_max) == (200.0, 1591.0)
     assert config.TRAIN_CONFIG.min_class_samples == 8
+    assert config.TRAIN_CONFIG.folds == 5, "the paper's five-fold cross-validation"
     assert config.TRAIN_CONFIG.epochs == 50
     assert (
         config.TRAIN_CONFIG.validation_fraction,

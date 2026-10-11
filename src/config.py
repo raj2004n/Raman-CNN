@@ -192,6 +192,13 @@ class TrainConfig:
     ``min_class_samples`` drops the minerals too few spectra are identified as, which
     would otherwise carry a class the model cannot learn and a score that swings on it.
 
+    ``folds`` is how many folds the run is cross-validated over. The spectra are dealt into
+    that many folds, each fold holds out a share of every class and is fitted on the rest, and
+    the score the run reports is the mean over the folds with the spread beside it. Every
+    spectrum is held out in exactly one fold, so the mean is a score over the whole screened set
+    rather than over one draw of it, which is what a single held-out spectrum per class gives.
+    Five is the paper's number. The cost is that the run takes about that many times as long.
+
     ``epochs`` is the cap rather than the schedule. The fit watches a slice of its own
     training half and ends itself when the loss on that slice stops improving, which is the
     paper's protocol, so the test spectra still score the finished model and never decide how
@@ -216,10 +223,11 @@ class TrainConfig:
     number here is this project's.
 
     ``seed`` is the single seed a run draws from, taken from ``configs/project.yaml``
-    unless this file names one. It fixes which spectrum of each class is held out, the
-    augmentations applied to the rest, and the network's initial weights, so a run is
-    repeatable from the config alone. It is a fixed number rather than None, because a
-    training run with no seed cannot be replayed and the record of it would say nothing.
+    unless this file names one. It fixes which fold each spectrum lands in, which spectra of
+    a fold's training part the fit watches, the augmentations applied to the rest, and the
+    network's initial weights, so a run is repeatable from the config alone. It is a fixed
+    number rather than None, because a training run with no seed cannot be replayed and the
+    record of it would say nothing.
 
     ``model`` names the architecture to build, under the keys of ``MODELS`` in
     ``src/cnn/model.py``: ``"liu"`` for the network drawn in the paper, the one builder left.
@@ -246,6 +254,7 @@ class TrainConfig:
     input_size: int
     x_min: float
     x_max: float
+    folds: int
     epochs: int
     validation_fraction: float
     lr_drop_factor: float

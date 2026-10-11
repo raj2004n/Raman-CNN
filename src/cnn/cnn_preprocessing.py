@@ -315,31 +315,50 @@ def build_augmented_dataset(
 
     return x_all, y_all
 
-def leave_one_out_split(y_data, rng):
-    """The indices to train on and the indices held out, one spectrum per class.
+def stratified_folds(y_data, rng, n_folds):
+    """The indices to train on and the indices to score on, for each of ``n_folds`` folds.
 
-    A class with a single spectrum stays in the training set, since holding it out would
-    leave nothing to train that class on. Which spectrum is held out for the others is
-    drawn from ``rng``, so the split is a property of the run's seed: it decides which
-    spectra the reported accuracy was measured on.
+    Every spectrum is held out in exactly one fold and trained on by every other fold, so the
+    mean over the folds is a score over the whole screened set rather than over a sample of it,
+    which is what a single held-out draw gives. Each class is dealt round the folds in turn,
+    so the folds differ from one another by at most one spectrum per class instead of by
+    however the set happened to fall, and a class too small to reach every fold leaves the
+    same number of spectra in as many folds as it can fill. The deal starts one fold further
+    along for each class, so a short class does not always leave the same folds out.
+
+    Which spectrum lands in which fold is drawn from ``rng``, so the folds are a property of
+    the run's seed, as the augmentation and the watched slice are.
+
+    Args:
+        y_data (Sequence[str]): The class label of every spectrum.
+        rng (np.random.Generator): The run's generator.
+        n_folds (int): How many folds to deal the spectra into.
+
+    Returns:
+        list: ``n_folds`` pairs of the indices to train on and the indices to score on, both
+        into ``y_data``.
+
+    Raises:
+        ValueError: Fewer than two folds were asked for, which leaves the fit with nothing.
     """
-    # since dictionary can not hold duplicate keys, use that to hold index
+    if n_folds < 2:
+        raise ValueError(f"{n_folds} folds is not a split: two or more are needed")
+
     class_indices = defaultdict(list)
-    for i, label in enumerate(y_data):
-        class_indices[label].append(i)
+    for index, label in enumerate(y_data):
+        class_indices[label].append(index)
 
-    train_index = []
-    test_index = []
+    fold_of = np.empty(len(y_data), dtype=int)
+    for start, indices in enumerate(class_indices.values()):
+        shuffled = rng.permutation(np.asarray(indices, dtype=int))
+        fold_of[shuffled] = (np.arange(len(shuffled)) + start) % n_folds
 
-    for label, indices in class_indices.items():
-        if len(indices) == 1:
-            train_index.extend(indices)
-        else:
-            test_pick = rng.choice(np.asarray(indices))
-            test_index.append(test_pick)
-            train_index.extend([i for i in indices if i != test_pick])
+    logger.info("Dealt %s spectra into %s folds", len(y_data), n_folds)
 
-    return np.array(train_index), np.array(test_index)
+    return [
+        (np.flatnonzero(fold_of != number), np.flatnonzero(fold_of == number))
+        for number in range(n_folds)
+    ]
 
 
 def validation_split(y_train_labels, rng, fraction):
@@ -350,7 +369,7 @@ def validation_split(y_train_labels, rng, fraction):
     the same share of itself, since a slice drawn from the whole half at once can come back
     missing a class entirely, and a loss measured over a slice missing a class says nothing
     about the classes it did keep. A class with one spectrum in the training half has nothing
-    to spare and stays whole, which is the rule ``leave_one_out_split`` applies for the same
+    to spare and stays whole, which is the rule ``stratified_folds`` applies for the same
     reason.
 
     Which spectra are watched is drawn from ``rng``, so it is a property of the run's seed,
@@ -358,7 +377,7 @@ def validation_split(y_train_labels, rng, fraction):
 
     Args:
         y_train_labels (Sequence[str]): The class label of each spectrum in the training half.
-        rng (np.random.Generator): The run's generator, as in ``leave_one_out_split``.
+        rng (np.random.Generator): The run's generator, as in ``stratified_folds``.
         fraction (float): The share of each class the watched slice takes.
 
     Returns:

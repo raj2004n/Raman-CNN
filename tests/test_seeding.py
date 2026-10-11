@@ -1,7 +1,7 @@
 """What a training run's seed decides, and that nothing else decides it.
 
-A run draws in many places: which spectrum each class holds out for the test set, which
-spectra of the rest the fit watches, the shift, the proportional noise, the background, the
+A run draws in many places: how the spectra are dealt into folds, which spectra of a fold's
+training part the fit watches, the shift, the proportional noise, the background, the
 additive noise, the points and interpolation order of every resampling, the mixing
 coefficient of every combination, and the network's initial weights. Everything but the
 weights is drawn from a generator built from the run's seed, so it is repeatable and can be
@@ -15,6 +15,7 @@ fails if any module reaches for the global generator again.
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -36,10 +37,18 @@ def _spectrum(points=16, offset=0.0):
     return (np.linspace(0.0, 1.0, points) + offset).reshape(-1, 1)
 
 
-def _split(seed):
-    """The held-out and kept indices for one seed, over the same six labelled spectra."""
-    labels = np.array(["quartz"] * 3 + ["calcite"] * 3)
-    return pre.leave_one_out_split(labels, np.random.default_rng(seed))
+def _deal(seed, labels=None, n_folds=3):
+    """The folds for one seed, as pairs of plain tuples so that two deals can be compared.
+
+    Three spectra of each of two classes over three folds, unless the test says otherwise: the
+    smallest case where a fold can be short and the deal can still be the same shape from one
+    seed to the next.
+    """
+    labels = np.array(["quartz"] * 3 + ["calcite"] * 3) if labels is None else labels
+    return [
+        (tuple(train), tuple(test))
+        for train, test in pre.stratified_folds(labels, np.random.default_rng(seed), n_folds)
+    ]
 
 
 def _augmented(seed, n_shift=2, n_noise=2):
@@ -62,29 +71,66 @@ def _augmented(seed, n_shift=2, n_noise=2):
     )
 
 
-def test_the_split_is_the_same_for_the_same_seed():
+def test_the_deal_is_the_same_for_the_same_seed():
     """Which spectra the accuracy is measured on has to be a property of the config."""
-    train_index, test_index = _split(7)
-    again_train, again_test = _split(7)
-
-    assert np.array_equal(train_index, again_train)
-    assert np.array_equal(test_index, again_test)
+    assert _deal(7) == _deal(7)
 
 
-def test_the_split_moves_with_the_seed():
-    """A seed that changed nothing would not be a seed. Five draws from three spectra."""
-    splits = {tuple(_split(seed)[1]) for seed in range(5)}
+def test_the_deal_moves_with_the_seed():
+    """A seed that changed nothing would not be a seed.
 
-    assert len(splits) > 1, "the held-out spectrum is drawn, so different seeds have to differ"
+    Every fold's size is fixed by the class sizes alone, so what a different seed has to move is
+    which spectrum of each class each fold holds out.
+    """
+    assert len({tuple(deal) for deal in (_deal(seed) for seed in range(6))}) > 1
 
 
-def test_one_spectrum_is_held_out_per_class():
-    """The split is leave-one-out: a class of one stays in, a class of more loses one."""
-    labels = np.array(["quartz"] * 3 + ["calcite"] * 3 + ["pyrite"])
-    train_index, test_index = pre.leave_one_out_split(labels, np.random.default_rng(0))
+def test_every_spectrum_is_held_out_by_exactly_one_fold():
+    """The mean over the folds is a score over the whole set only if the folds cover it exactly.
 
-    assert sorted(labels[test_index]) == ["calcite", "quartz"], "one per class that has more than one"
-    assert "pyrite" not in labels[test_index], "a class of one has nothing to spare"
+    A class of two and a class of seven are in the mix here, so the folds are not all the same
+    size and the rotation that deals the classes has to be doing its work.
+    """
+    labels = np.array(["quartz"] * 10 + ["calcite"] * 7 + ["pyrite"] * 2)
+    folds = _deal(0, labels, n_folds=4)
+
+    held_out = [index for _, test in folds for index in test]
+    assert sorted(held_out) == list(range(len(labels))), "every spectrum is held out once"
+    for train, test in folds:
+        assert set(train) & set(test) == set(), "a fold does not train on what it holds out"
+        assert sorted(train + test) == list(range(len(labels))), "every fold splits the whole set"
+
+
+def test_each_fold_carries_about_the_same_share_of_every_class():
+    """Ten spectra of a class dealt over three folds is four, three and three, whichever ten they are."""
+    labels = np.array(["quartz"] * 10 + ["calcite"] * 10)
+    folds = _deal(0, labels, n_folds=3)
+
+    for _, test in folds:
+        counts = Counter(labels[list(test)])
+        assert set(counts) == {"quartz", "calcite"}, "every fold carries every class it can"
+        assert abs(counts["quartz"] - counts["calcite"]) <= 1, "and carries them in like numbers"
+
+    assert sorted(Counter(labels[list(test)])["quartz"] for _, test in folds) == [3, 3, 4]
+
+
+def test_a_class_too_small_to_reach_every_fold_leaves_folds_out():
+    """Two spectra cannot fill five folds, and the deal must not invent copies to fill them.
+
+    The class goes into as many folds as it has spectra and the rest carry none of it, which is
+    readable from the fold it is short in rather than being silently made up.
+    """
+    labels = np.array(["quartz"] * 8 + ["pyrite"] * 2)
+    folds = _deal(0, labels, n_folds=5)
+
+    assert sorted(sum(labels[index] == "pyrite" for index in test) for _, test in folds) == [0, 0, 0, 1, 1]
+    assert sorted(sum(labels[index] == "quartz" for index in test) for _, test in folds) == [1, 1, 2, 2, 2]
+
+
+def test_fewer_than_two_folds_is_refused():
+    """One fold would hold every spectrum out and leave the fit with nothing to train on."""
+    with pytest.raises(ValueError, match="not a split"):
+        pre.stratified_folds(np.array(["quartz", "calcite"]), np.random.default_rng(0), 1)
 
 
 def test_the_watched_slice_is_drawn_class_by_class():

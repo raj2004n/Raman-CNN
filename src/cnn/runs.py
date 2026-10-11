@@ -233,7 +233,10 @@ class RunManifest:
             is what makes the directory findable from the tracked run and the tracked run
             findable from the directory. None when the run was not tracked.
         metrics: What the fitted model scored, from ``model.evaluate`` on the held-out
-            spectra.
+            spectra, averaged over the folds with the spread beside it.
+        folds: One entry per cross-validation fold, holding what that fold scored, how long
+            it ran for, and how many spectra of each class it trained on. It is empty for a
+            manifest written before the run was cross-validated.
         config: The training config as it was passed, so the epoch cap and the
             augmentation counts travel with the run.
         architecture: The layer list of the model that was built, from ``model_architecture``,
@@ -255,6 +258,7 @@ class RunManifest:
     package_versions: dict = field(default_factory=dict)
     mlflow_run_id: str | None = None
     metrics: dict = field(default_factory=dict)
+    folds: list = field(default_factory=list)
     config: dict = field(default_factory=dict)
     architecture: dict = field(default_factory=dict)
 
@@ -399,7 +403,7 @@ def check_axis_covers_training_range(manifest, spectral_axis):
         )
 
 
-def save_run(directory, config, model, encoder, metrics=None, mlflow_run_id=None):
+def save_run(directory, config, model, encoder, metrics=None, folds=None, mlflow_run_id=None):
     """Writes a trained model and everything needed to use and to re-run it into one directory.
 
     Args:
@@ -415,7 +419,11 @@ def save_run(directory, config, model, encoder, metrics=None, mlflow_run_id=None
             reading of the settings it was built from.
         encoder: The fitted ``LabelEncoder`` that maps predictions back to minerals.
         metrics (dict, optional): What the fitted model scored, usually the loss and
-            accuracy from ``model.evaluate`` on the held-out spectra. Recorded as given.
+            accuracy from ``model.evaluate`` on the held-out spectra, averaged over the
+            cross-validation folds. Recorded as given.
+        folds (list, optional): One entry per fold, as the training flow recorded it. It
+            travels with the mean in ``metrics``, so a run whose folds disagreed can be
+            told from one whose folds agreed.
         mlflow_run_id (str, optional): The MLflow run this one was mirrored to, when
             tracking was on. None records a run that was not tracked, which is also what
             a manifest written before the field existed reads as.
@@ -448,6 +456,7 @@ def save_run(directory, config, model, encoder, metrics=None, mlflow_run_id=None
         package_versions=package_versions(),
         mlflow_run_id=mlflow_run_id,
         metrics=dict(metrics or {}),
+        folds=list(folds or []),
         config=asdict(config),
         architecture=model_architecture(model),
     )

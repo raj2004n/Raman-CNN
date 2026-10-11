@@ -63,6 +63,9 @@ CLASS_BALANCE_ARTIFACT = "class_balance.json"
 #: The artifact the held-out spectra are listed in, by the fields that name a measurement.
 HELD_OUT_ARTIFACT = "held_out.json"
 
+#: The artifact the per-fold scores and sizes are uploaded as, one entry per fold.
+FOLD_SCORES_ARTIFACT = "fold_scores.json"
+
 #: The artifact the recorded package versions are uploaded as. A version per package
 #: outgrows the tag budget, and the manifest already holds the same mapping.
 PACKAGE_VERSIONS_ARTIFACT = "package_versions.json"
@@ -152,17 +155,24 @@ class TrackedRun:
         """Whether this run is being recorded in MLflow."""
         return self._mlflow is not None
 
-    def log_history(self, history):
-        """The per-epoch curves, as the metrics MLflow plots.
+    def log_history(self, histories):
+        """The per-epoch curves of every fold, as the metrics MLflow plots.
 
         Logged step by step rather than as a final pair of numbers, so the MLflow chart and
-        ``training_curves.png`` are drawn from the same values.
+        ``training_curves.png`` are drawn from the same values. A fold's curves carry the fold's
+        number in their name, because the folds stop after different numbers of epochs and
+        MLflow would otherwise overwrite one fold's line with the next fold's at every epoch the
+        two share.
+
+        Args:
+            histories (Sequence): What each fold's ``model.fit`` returned, in fold order.
         """
         if not self.tracked:
             return
-        for key, values in history.history.items():
-            for step, value in enumerate(values):
-                self._mlflow.log_metric(key, float(value), step=step)
+        for number, history in enumerate(histories, start=1):
+            for key, values in history.history.items():
+                for step, value in enumerate(values):
+                    self._mlflow.log_metric(f"fold{number}_{key}", float(value), step=step)
 
     def log_metrics(self, metrics):
         """The scores the finished model was measured at on the held-out spectra."""
@@ -170,8 +180,25 @@ class TrackedRun:
             return
         self._mlflow.log_metrics({key: float(value) for key, value in metrics.items()})
 
+    def log_folds(self, folds):
+        """What each cross-validation fold scored, and how much data it trained on.
+
+        The run's metrics are the mean over the folds, which is the number a report quotes but
+        which hides whether the folds agreed: four folds at 0.8 and one at 0.2 average to the
+        same 0.68 as five folds all at 0.68, and the two are not the same result. The fold by
+        fold numbers are therefore uploaded as one artifact rather than folded into the mean.
+
+        Args:
+            folds (Sequence[dict]): One entry per fold, as the training flow recorded it: what
+                the fold scored, how long it ran for, and how many spectra of each class it
+                trained on.
+        """
+        if not self.tracked:
+            return
+        self._mlflow.log_dict(list(folds), FOLD_SCORES_ARTIFACT)
+
     def log_data(self, counts, class_balance):
-        """How much data the run trained on, and how the split weighted the classes.
+        """How much data the run read, and how each fold's split weighted the classes.
 
         The class weights are computed from the split at run time, so two runs can share
         every setting in the config and still train differently because their tiers
@@ -179,10 +206,11 @@ class TrackedRun:
         pair can be told apart without recomputing them from the data.
 
         Args:
-            counts (dict): The sizes the split produced, logged as params, for example
-                ``{"n_train": 300, "n_test": 12, "n_augmented": 900}``.
+            counts (dict): What the dataset held, which is the same whichever fold is looked
+                at, logged as params, for example
+                ``{"n_folds": 5, "n_spectra": 300, "n_classes": 40}``.
             class_balance (dict): Per-class training and augmented counts and the weight
-                the fit was given, uploaded as one small artifact.
+                the fit was given, keyed by fold and uploaded as one small artifact.
         """
         if not self.tracked:
             return
@@ -211,10 +239,11 @@ class TrackedRun:
         """Which spectra the score was measured on, by the fields that name a measurement.
 
         A held-out score is only meaningful against the set it was taken over. The run's
-        digests pin the dataset, not which half of it was held out, so the held-out spectra
+        digests pin the dataset, not which part of it was held out, so the held-out spectra
         are listed here: a replay that would hold out others, or a leak where the twin of a
         held-out measurement stayed in training, is then visible without re-running the
-        split. Each entry carries the mineral and wavelength a substance is, and the
+        split. Under cross-validation every spectrum is held out once, so the list is the whole
+        screened set. Each entry carries the mineral and wavelength a substance is, and the
         archive's own identifier for the sample.
         """
         if not self.tracked:

@@ -1,9 +1,9 @@
 """The training curves, the score the run was measured at, and what it scored per class.
 
-``show_results`` plots the history a fit returned and logs the two numbers beside it. The
-numbers are handed in rather than measured here: the training flow already evaluates the
-model on the held-out spectra to write the score into the run's record, and measuring it a
-second time here would mean the figure and the record could disagree about the same run.
+``show_results`` plots the histories the folds' fits returned, with the mean over the folds
+drawn over them, and logs the numbers beside it. The numbers are handed in rather than measured
+here: the training flow already evaluates each model on the spectra its fold held out, and
+measuring it again here would mean the figure and the record could disagree about the same run.
 
 The same module holds what a fit is driven and measured by rather than scored by:
 ``EpochTimer``, which records how long each epoch took, ``held_out_callbacks``, which reads
@@ -18,6 +18,7 @@ import time
 
 import keras
 import matplotlib.pyplot as plt
+import numpy as np
 from sklearn.metrics import classification_report, confusion_matrix
 
 logger = logging.getLogger(__name__)
@@ -129,40 +130,72 @@ def class_scores(true_labels, predicted_labels, classes):
     }
 
 
-def _curve(axis, history, training_key, validation_key, title, ylabel):
-    """Draws one training curve, with the matching validation curve when the fit made one.
+def _mean_curve(curves):
+    """The mean of several epoch series, one point per epoch.
 
-    A run whose classes are all single spectra has nothing to watch, so its history holds
+    The folds stop on their own validation losses, so they do not all run the same number of
+    epochs. Each epoch's mean is taken over the folds that reached it, so the line is the mean
+    of what was actually run rather than of a gap filled in with a guess.
+    """
+    longest = max(len(values) for values in curves)
+    return [
+        float(np.mean([values[epoch] for values in curves if epoch < len(values)]))
+        for epoch in range(longest)
+    ]
+
+
+def _curve(axis, histories, training_key, validation_key, title, ylabel):
+    """Draws one training curve per fold, with the mean over the folds drawn over them.
+
+    A run whose classes are all single spectra has nothing to watch, so its histories hold
     training curves only; every other fit is handed a validation slice and gets both, which
     is what the two monitors were reading when they scheduled the rate and stopped the fit.
+
+    The folds are drawn thin and faint and the mean bold over them, so a fold that stopped
+    early or scored unlike the rest is visible rather than averaged away into one line.
     """
-    axis.plot(history.history[training_key], label='training')
-    if validation_key in history.history:
-        axis.plot(history.history[validation_key], label='validation')
+    training = [history.history[training_key] for history in histories]
+    for values in training:
+        axis.plot(values, color='tab:blue', linewidth=1, alpha=0.35)
+    axis.plot(_mean_curve(training), color='tab:blue', linewidth=2, label='training')
+
+    validation = [
+        history.history[validation_key] for history in histories
+        if validation_key in history.history
+    ]
+    if validation:
+        for values in validation:
+            axis.plot(values, color='tab:orange', linewidth=1, alpha=0.35)
+        axis.plot(_mean_curve(validation), color='tab:orange', linewidth=2, label='validation')
+
     axis.set_title(title)
     axis.set_xlabel('Epoch')
     axis.set_ylabel(ylabel)
     axis.legend(loc='best')
 
 
-def show_results(history, metrics, save_path):
+def show_results(histories, metrics, save_path):
     """Writes the accuracy and loss curves to ``save_path`` and shows them.
 
     Args:
-        history: What ``model.fit`` returned, whose ``history`` mapping holds one entry
-            per epoch for 'accuracy' and 'loss', and for 'val_accuracy' and 'val_loss'
-            only when the fit was given validation data.
-        metrics (dict): The scores the run was measured at, keyed 'test_loss' and
-            'test_accuracy'. These are the numbers the run's record carries.
+        histories (Sequence): What each fold's ``model.fit`` returned, in fold order, each
+            whose ``history`` mapping holds one entry per epoch for 'accuracy' and 'loss', and
+            for 'val_accuracy' and 'val_loss' only when that fit was given validation data.
+        metrics (dict): The scores the run was measured at, keyed 'test_loss', 'test_loss_std',
+            'test_accuracy', 'test_accuracy_std' and 'n_folds'. These are the numbers the run's
+            record carries, each one averaged over the folds.
         save_path: Where to write the figure.
     """
-    logger.info("Test loss: %s", metrics["test_loss"])
-    logger.info("Test accuracy: %s", metrics["test_accuracy"])
+    logger.info(
+        "Test accuracy: %s (+/- %s over %s folds)",
+        metrics["test_accuracy"], metrics["test_accuracy_std"], metrics["n_folds"],
+    )
+    logger.info("Test loss: %s (+/- %s)", metrics["test_loss"], metrics["test_loss_std"])
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
 
-    _curve(ax1, history, 'accuracy', 'val_accuracy', 'Model Accuracy', 'Accuracy')
-    _curve(ax2, history, 'loss', 'val_loss', 'Model Loss', 'Loss')
+    _curve(ax1, histories, 'accuracy', 'val_accuracy', 'Model Accuracy', 'Accuracy')
+    _curve(ax2, histories, 'loss', 'val_loss', 'Model Loss', 'Loss')
 
     plt.tight_layout()
     plt.savefig(save_path, dpi=150, bbox_inches='tight')

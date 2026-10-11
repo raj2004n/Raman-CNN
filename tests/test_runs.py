@@ -166,6 +166,38 @@ def test_a_manifest_written_before_tracking_reads_as_untracked():
     assert manifest.mlflow_run_id is None
 
 
+def test_a_run_records_what_each_fold_scored(tmp_path):
+    """The mean is one number where the folds' agreement is what says how much it is worth."""
+    _write(tmp_path, "excellent_unoriented", "a__Raman_Data_RAW__532.txt")
+    folds = [
+        {"fold": 1, "test_accuracy": 0.8, "n_test": 60},
+        {"fold": 2, "test_accuracy": 0.2, "n_test": 58},
+    ]
+
+    manifest = runs.save_run(
+        tmp_path / "run_a",
+        config=_config(tmp_path),
+        model=_Model(),
+        encoder=_Encoder(),
+        metrics={"test_accuracy": 0.5},
+        folds=folds,
+    )
+
+    assert manifest.folds == folds
+    written = runs.RunManifest.from_json((tmp_path / "run_a" / runs.MANIFEST_NAME).read_text())
+    assert written.folds == folds, "the rows survive the round trip through run.json"
+
+
+def test_a_manifest_written_before_the_folds_existed_reads_as_uncross_validated():
+    """The field has a default, so a run.json from a single-split run still loads."""
+    manifest = runs.RunManifest.from_json(json.dumps({
+        "name": "run_a", "created": "2026-01-01T00:00:00", "input_size": 100,
+        "num_classes": 2, "x_min": 0.0, "x_max": 10.0,
+    }))
+
+    assert manifest.folds == []
+
+
 def test_a_run_records_the_architecture_it_trained(tmp_path):
     """Which network a run holds travels in its config, so two runs cannot read alike."""
     _write(tmp_path, "excellent_unoriented", "a__Raman_Data_RAW__532.txt")
