@@ -1,14 +1,4 @@
-"""How the framework reports what it is doing.
-
-Modules here attach a logger and log to it. Nothing in the package configures logging at
-import time, because that would change the root logger of whatever imported it, which is
-not a library's decision to make. A caller that wants the output calls ``configure``; both
-entry points do, which is what keeps a run's report on a terminal.
-
-The handler goes on the ``src`` logger rather than the root, and writes to stdout rather
-than the logging default of stderr, so a report appears in the order it happened relative
-to the prompt dialogue the command line prints around it.
-"""
+"""The package's logging setup and the stdout handler it installs."""
 
 from __future__ import annotations
 
@@ -30,36 +20,29 @@ _HANDLER_MARKER = "_src_stream_handler"
 
 
 class _StdoutHandler(logging.StreamHandler):
-    """A handler that writes to whatever ``sys.stdout`` is when it emits a record.
+    """A handler that writes to whatever sys.stdout is when it emits a record.
 
-    ``logging.StreamHandler`` holds the stream it was built with. A handler built before
-    something replaces ``sys.stdout`` (a test capturing output, a caller redirecting it)
-    then keeps writing to the stream it captured, and the records miss the redirect while
-    everything printed around them obeys it. Looking the stream up per record keeps the
-    log and the print statements on the same stream, which is the point of choosing
-    stdout in the first place.
+    The stream is looked up per record rather than held from construction, so the log
+    follows a replacement of sys.stdout made after the handler was built.
     """
 
     def emit(self, record):
-        """Writes one record to the ``sys.stdout`` of the moment, not of construction."""
+        """Writes one record to the sys.stdout of the moment, not of construction."""
         self.stream = sys.stdout
         super().emit(record)
 
 
 def configure(level=logging.INFO):
-    """Attaches one stdout handler to the ``src`` logger and sets its level.
+    """Attaches one stdout handler to the src logger and sets its level.
 
-    Called by the entry points, not at import. Calling it more than once is safe: the
-    handler it installed last time is recognised and not added a second time, so a caller
-    that configures as well does not make every line print twice. A handler somebody else
-    added is left in place.
+    A handler it installed on an earlier call is recognised and not added twice, and a
+    handler added by somebody else is left in place.
 
     Args:
-        level (int, optional): The level the package logs at. Defaults to
-            ``logging.INFO``, which is where the progress and result lines sit.
+        level (int, optional): The level the package logs at. Defaults to logging.INFO.
 
     Returns:
-        logging.Logger: the ``src`` logger, configured.
+        logging.Logger: The src logger, configured.
     """
     logger = logging.getLogger(LOGGER_NAME)
     logger.setLevel(level)

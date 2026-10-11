@@ -1,23 +1,4 @@
-"""The settings this project runs on: a typed schema here, the values under ``configs/``.
-
-Each job's settings are a frozen dataclass holding a name and a type for every field,
-and for the training config a nested architecture. The values those fields take are not
-here. They live in the YAML files under ``configs/``, so changing what a run uses is
-changing a value rather than editing code, and a second dataset or a second network is a
-second file.
-
-Three files ship. ``project.yaml`` holds the seed that training and decomposition share,
-written once so the two cannot drift apart. ``train.yaml`` holds one training run's
-settings, with the network's shape and optimiser under ``architecture``. ``unmix.yaml``
-holds the decomposition's settings under ``nmf`` and the bounds the phase-count rule is
-applied with under ``estimator``. A job file with a seed field of its own that it leaves
-out takes the project seed.
-
-A caller that wants the shipped settings reads them straight off this module, as
-``TRAIN_CONFIG``, ``CNN_CONFIG``, ``NMF_CONFIG`` or ``ESTIMATOR_CONFIG``. A caller that
-wants another file, such as the training command line's ``--config``, builds one with the
-``load_*`` functions, which read a job file and the project file beside it.
-"""
+"""The dataclass schemas for the settings files under configs/, and their loaders."""
 
 import dataclasses
 from dataclasses import dataclass, fields
@@ -45,17 +26,25 @@ SEED_FIELDS = ("seed", "random_state")
 class NmfConfig:
     """The settings for an NMF decomposition of a preprocessed cube.
 
-    The values are in the ``nmf`` block of ``configs/unmix.yaml``.
+    The values are in the nmf block of configs/unmix.yaml. The component count is an
+    argument to as_kwargs rather than a field, decided per call by the caller or by the
+    phase estimator.
 
-    The component count is an argument to :meth:`as_kwargs` rather than a field,
-    because it is decided per call: it comes from the caller, or from the phase
-    estimator when the caller does not know it.
-
-    ``random_state`` is the project seed rather than a setting of this job, so a
-    decomposition is repeatable from the same number a training run is. With the
-    ``nndsvda`` initialisation it does not change the result: that initialisation is
-    computed from the data, not drawn, so the field is the seed being written down
-    rather than the decomposition depending on it.
+    Attributes:
+        init (str): How the two factors start.
+        solver (str): The solver the fit runs.
+        beta_loss (str): Which divergence the fit minimises.
+        tol (float): The improvement between sweeps below which the fit stops.
+        max_iter (int): The cap on sweeps.
+        random_state (int | None): The project seed; with an initialisation computed from
+            the data rather than drawn, it does not change the result.
+        alpha_W (float): The regularisation on the endmember matrix.
+        alpha_H (float | str): The regularisation on the abundance matrix; "same" takes the
+            value of alpha_W.
+        l1_ratio (float): The mix between L1 and L2 in that regularisation; zero is L2
+            throughout.
+        verbose (int): How much the fit prints.
+        shuffle (bool): Whether the order of the data is shuffled before the fit.
     """
 
     init: str
@@ -71,7 +60,7 @@ class NmfConfig:
     shuffle: bool
 
     def as_kwargs(self, n_components: int) -> dict:
-        """The keyword arguments for ``ramanspy``'s ``NMF``, component count included."""
+        """The keyword arguments for ramanspy's NMF, component count included."""
         settings = {field.name: getattr(self, field.name) for field in fields(self)}
         return {"n_components": n_components, **settings}
 
@@ -80,21 +69,13 @@ class NmfConfig:
 class EstimatorConfig:
     """The bounds that decide whether a phase-count estimate is usable.
 
-    The values are in the ``estimator`` block of ``configs/unmix.yaml``.
-
-    These were literals inside the combination rule, which meant the rule could not
-    be read in one place and a caller could not loosen or tighten it. Each bound is
-    exclusive at its own limit, so the value named in the file is still kept.
+    The values are in the estimator block of configs/unmix.yaml. Each bound is exclusive at
+    its own limit.
 
     Attributes:
-        reject_above: An estimate larger than this is rejected. On a real cube the
-            PCA methods can return a count in the tens, which no sample of this kind
-            has, so anything past this is treated as a failure of the method rather
-            than as an answer.
-        min_votes: How many estimates have to survive before a count is named at all.
-            Below this the result is undetermined, because the largest of one or two
-            numbers is not something to decompose a cube on.
-        hfc_tolerance: How close the NW-HFC estimate has to be to the largest PCA
+        reject_above (int): An estimate larger than this is rejected.
+        min_votes (int): How many estimates have to survive before a count is named.
+        hfc_tolerance (int): How close the NW-HFC estimate has to be to the largest PCA
             estimate to count as agreeing with it.
     """
 
@@ -107,28 +88,28 @@ class EstimatorConfig:
 class CnnConfig:
     """The shape and the optimiser of the convolutional model.
 
-    The values are in the ``architecture`` block of ``configs/train.yaml``.
+    The values are in the architecture block of configs/train.yaml. conv_filters,
+    conv_kernel_sizes, strides and paddings carry one entry per convolutional block, so the
+    four are the same length and a file that disagrees is refused rather than built short.
 
-    The shipped architecture is three convolutional blocks with filters of 16, 32 and 64
-    and kernels of 21, 11 and 5, then a 2048-unit dense layer. Changing a value changes
-    the model, which is the point of the block existing, but any change to these numbers
-    changes the parameter count and so the model that a training run produces.
-
-    ``conv_filters``, ``conv_kernel_sizes``, ``strides`` and ``paddings`` carry one entry
-    per convolutional block, so the four are the same length and a run whose file disagrees
-    is refused rather than built short. ``strides`` is the step the kernel takes along the
-    axis and ``paddings`` what the convolution is given for the ends, either ``"valid"``,
-    ``"same"`` or a number of points. ``bias`` reaches the bias term of every convolutional
-    and dense layer. The shipped values for all three are the framework's defaults, so the
-    default model is the one the earlier literal built; a non-default value changes the
-    output lengths and the parameter count.
-
-    ``initializer_variance`` is a variance, and the initialiser is built with its
-    square root as the standard deviation.
-
-    ``negative_slope`` is the gradient on the negative half of the LeakyReLU. The paper
-    writes it as alpha and gives it no value, so the shipped value is the 0.01 of Maas
-    et al., the reference the paper cites for the function.
+    Attributes:
+        conv_filters (tuple[int, ...]): Filters per convolutional block.
+        conv_kernel_sizes (tuple[int, ...]): Kernel width per block.
+        strides (tuple[int, ...]): The step the kernel takes along the axis, per block.
+        bias (bool): Whether a bias term is carried, on every convolutional and dense layer.
+        paddings (tuple[str | int, ...]): What the convolution is given for the ends, per
+            block: "valid" for none, "same" to hold the block's input length, or a point
+            count.
+        pool_size (int): The window the max pool takes, in each of the three pools.
+        dense_units (int): Units in the dense layer before the output.
+        dropout (float): The share of the dense layer's units dropped during the fit.
+        negative_slope (float): The gradient on the negative half of the LeakyReLU.
+        initializer_variance (float): A variance; the initialiser is built with its square
+            root as the standard deviation.
+        learning_rate (float): The Adam learning rate.
+        beta_1 (float): Adam's first moment decay.
+        beta_2 (float): Adam's second moment decay.
+        epsilon (float): The constant Adam adds to the denominator.
     """
 
     conv_filters: tuple[int, ...]
@@ -149,9 +130,9 @@ class CnnConfig:
     def __post_init__(self):
         """Refuse per-block settings that do not match the filter list.
 
-        The builders zip the four sequences together, and ``zip`` stops at the shortest,
-        so a list shorter than ``conv_filters`` would quietly build fewer blocks than the
-        run's record shows. Naming the lengths is what makes the file at fault findable.
+        Raises:
+            ValueError: The per-block sequences are not all the same length; the message
+                names each length.
         """
         lengths = {
             "conv_filters": len(self.conv_filters),
@@ -170,90 +151,58 @@ class CnnConfig:
 class TrainConfig:
     """What one training run needs, and nothing about where the process was started.
 
-    The values are in ``configs/train.yaml``, with the network under ``architecture``.
+    The values are in configs/train.yaml, with the network under architecture.
 
-    The dataset and the wavenumber range would otherwise be literals in the middle of the
-    training script, so a second dataset would mean editing the script. They are fields
-    now, and the command line reads its defaults from them, so the two cannot drift
-    apart: ``--input-size`` with no argument offers ``input_size``.
-
-    ``dataset`` is the root the archive was unpacked into and ``folders`` the quality
-    tiers a run reads from it, so one run can train on the tiers whose identification
-    is trusted without editing the loader. ``file_pattern`` selects the export to read:
-    every measurement is written twice, a RAW export and a Processed one, and reading
-    the RAW pair of a folder keeps each measurement in the set once.
-
-    ``input_size``, ``x_min`` and ``x_max`` are the shared axis every spectrum is
-    resampled onto before the model reads it. The shipped values are the axis the paper
-    trains on: one point per cm-1 from 200 to 1600, cut to the 1392 points that fit the
-    network's downsampling. A run records them, because a prediction has to rebuild the
-    same axis. ``max_wavenumber`` drops the few spectra that end on overtone bands far
-    above the rest, which would otherwise stretch that axis for every spectrum, and
-    ``min_class_samples`` drops the minerals too few spectra are identified as, which
-    would otherwise carry a class the model cannot learn and a score that swings on it.
-
-    ``folds`` is how many folds the run is cross-validated over. The spectra are dealt into
-    that many folds, each fold holds out a share of every class and is fitted on the rest, and
-    the score the run reports is the mean over the folds with the spread beside it. Every
-    spectrum is held out in exactly one fold, so the mean is a score over the whole screened set
-    rather than over one draw of it, which is what a single held-out spectrum per class gives.
-    Five is the paper's number. The cost is that the run takes about that many times as long.
-
-    ``epochs`` is the cap rather than the schedule. The fit watches a slice of its own
-    training half and ends itself when the loss on that slice stops improving, which is the
-    paper's protocol, so the test spectra still score the finished model and never decide how
-    long it trains. ``batch_size`` is how many spectra one gradient step reads, and it is a
-    setting rather than whatever the framework does by default because the batches are part of
-    what a run repeats from its seed. ``validation_fraction`` is the share of the training half
-    the slice takes, drawn class by class so both sides carry every class; the paper's five folds
-    each hold out a fifth, which is where the shipped fifth comes from, though the paper states
-    no share for this purpose. ``lr_drop_factor`` and ``lr_patience`` are the paper's 0.7 and
-    three epochs, and ``early_stop_patience`` its five. ``min_delta`` is how far the loss has to
-    fall to count as an improvement, which the paper leaves unstated and which therefore requires
-    nothing at all.
-
-    The augmentation is five transforms. ``n_shift``, ``n_noise``, ``n_amplitude``,
-    ``n_gaussian`` and ``n_resample`` are how many copies of each an individual
-    measured spectrum contributes, and the size of each is set by the setting beside
-    it: ``shift_samples`` is how far a shift may move in grid points, ``noise_fraction``
-    the size of the proportional noise relative to the intensity at each wavenumber,
-    ``amplitude_scale`` the size of the added background relative to the spectrum's own
-    mean, ``gaussian_sigma`` the standard deviation of the additive noise, and
-    ``min_resample_points`` the fewest of the spectrum's points a resampled copy is
-    drawn through. The paper names the five transforms and says the resampling is used
-    more often than the rest, but gives no count or size for any of them, so every
-    number here is this project's.
-
-    ``sweep_shifts`` is how far the held-out spectra are moved along the axis before they are
-    scored again, in grid points, and it is the paper's robustness measurement: the paper
-    re-scores its test set at shifts of 15 and 30 wavenumbers either way and reports the
-    accuracy it falls to. One point is one wavenumber on the shipped axis, so the shipped
-    values are those numbers. The paper does not say how the shift is applied, and this project
-    moves a spectrum the way the shift augmentation moves a training copy and re-scores the
-    model the fold already fits rather than training one per shift. Zero is in the list, so the
-    unshifted score is reported from the same measurement as the rest.
-
-    ``seed`` is the single seed a run draws from, taken from ``configs/project.yaml``
-    unless this file names one. It fixes which fold each spectrum lands in, which spectra of
-    a fold's training part the fit watches, the augmentations applied to the rest, and the
-    network's initial weights, so a run is repeatable from the config alone. It is a fixed
-    number rather than None, because a training run with no seed cannot be replayed and the
-    record of it would say nothing.
-
-    ``model`` names the architecture to build, under the keys of ``MODELS`` in
-    ``src/cnn/model.py``: ``"liu"`` for the network drawn in the paper, the one builder left.
-    The name stays a setting rather than becoming a constant because every recorded run names
-    the architecture it was built from, and those records have to resolve.
-
-    ``architecture`` is the ``CnnConfig`` the named builder reads. It is a field rather
-    than a constant inside the training flow so that a run which varies one of its
-    settings, the LeakyReLU's slope say, is repeatable from its own record: two such runs
-    have the same shapes and the same parameter count, so nothing else in the record tells
-    them apart.
-
-    ``track`` decides whether the run is also mirrored into MLflow. The run directory is
-    written either way, so this only chooses whether a searchable copy of the same facts
-    is kept; it does nothing when the tracking extra is not installed.
+    Attributes:
+        dataset (str): The root the archive was unpacked into.
+        folders (tuple[str, ...]): The quality tiers a run reads from that root.
+        file_pattern (str): Which export to read; every measurement is written twice, as a
+            RAW export and a Processed one.
+        unconfirmed_status (str): The STATUS value an identification is dropped at.
+        max_wavenumber (float): The highest wavenumber a kept spectrum may end on.
+        min_class_samples (int): The fewest spectra a mineral may be identified as and still
+            carry a class.
+        input_size (int): The points on the shared axis the model reads.
+        x_min (float): The lowest wavenumber on the shared axis.
+        x_max (float): The highest wavenumber on the shared axis.
+        folds (int): How many folds the run is cross-validated over; every spectrum is held
+            out in exactly one fold.
+        epochs (int): The cap on the epochs each fold is fitted for, not the schedule.
+        batch_size (int): How many spectra one gradient step reads.
+        validation_fraction (float): The share of the training half the fit watches, drawn
+            class by class so both sides carry every class.
+        lr_drop_factor (float): What the learning rate is multiplied by when the watched
+            loss stops improving.
+        lr_patience (int): How many consecutive epochs without an improvement pass before the
+            rate is dropped.
+        early_stop_patience (int): How many consecutive epochs without an improvement the fit
+            is allowed before it ends.
+        min_delta (float): How far the loss has to fall to count as an improvement.
+        n_shift (int): Copies of each spectrum moved along the axis.
+        n_noise (int): Copies carrying proportional noise.
+        n_amplitude (int): Copies carrying an added background.
+        n_gaussian (int): Copies carrying additive Gaussian noise.
+        n_resample (int): Copies redrawn through a random selection of the spectrum's own
+            points.
+        shift_samples (int): How far a shift copy may move, in grid points.
+        noise_fraction (float): The size of a noise copy's noise, as a fraction of the
+            intensity at each wavenumber.
+        amplitude_scale (float): The size of an amplitude copy's background, as a fraction
+            of the spectrum's mean.
+        gaussian_sigma (float): The standard deviation of a gaussian copy's noise.
+        min_resample_points (int): The fewest of the spectrum's points a resampled copy is
+            drawn through.
+        sweep_shifts (tuple[int, ...]): How far the held-out spectra are moved along the
+            axis, in grid points, before they are scored again; zero is included, so the
+            unshifted score comes from the same measurement.
+        seed (int): The seed a run draws from; taken from configs/project.yaml unless this
+            file names one.
+        model (str): The architecture to build, under the keys of MODELS in src/cnn/model.py.
+        architecture (CnnConfig): The settings the named builder reads.
+        name (str | None): The name the run is recorded under and the directory it is
+            written to; empty generates one from the time the run started.
+        track (bool): Whether the run is also mirrored into MLflow; the run directory is
+            written either way.
     """
 
     dataset: str
@@ -298,7 +247,7 @@ def configs_dir(root=None) -> Path:
         root (str | Path | None): A repository root to use instead of the project's own.
 
     Returns:
-        Path: ``<repo root>/configs``, whether or not it exists.
+        Path: <repo root>/configs, whether or not it exists.
     """
     return (paths.REPO_ROOT if root is None else Path(root)) / CONFIGS_DIRNAME
 
@@ -307,8 +256,8 @@ def config_path(name, root=None) -> Path:
     """The path of one shipped settings file.
 
     Args:
-        name (str): The file's name without its extension, for example ``"train"``.
-        root (str | Path | None): See ``configs_dir``.
+        name (str): The file's name without its extension, for example "train".
+        root (str | Path | None): See configs_dir.
     """
     return configs_dir(root) / f"{name}.yaml"
 
@@ -349,13 +298,12 @@ def _build(cls, data, project):
     """One config object, from the mapping a settings file holds for it.
 
     A field whose declared type is another config is built from the nested mapping, which
-    is how the network's settings are read from the ``architecture`` block. A class with a
-    seed field that the mapping leaves out takes the project seed.
+    is how the network's settings are read from the architecture block. A class with a seed
+    field that the mapping leaves out takes the project seed.
 
     Raises:
-        ValueError: A field the class declares has no value, or the mapping holds a name
-            the class does not have. Both are mistakes worth reporting rather than
-            silently taking a default for.
+        ValueError: A field the class declares has no value, or the mapping holds a name the
+            class does not have.
     """
     hints = get_type_hints(cls)
     declared = {field.name for field in fields(cls)}
@@ -408,7 +356,7 @@ def load_train(path=None) -> TrainConfig:
     """A training run's settings.
 
     Args:
-        path (str | Path | None): A job file to read instead of ``configs/train.yaml``.
+        path (str | Path | None): A job file to read instead of configs/train.yaml.
             The project file is read from the same directory.
     """
     file = _job_file("train", path)
@@ -416,16 +364,13 @@ def load_train(path=None) -> TrainConfig:
 
 
 def cnn_config(architecture) -> CnnConfig:
-    """One architecture block as a ``CnnConfig``, for a stored record read back.
+    """One architecture block as a CnnConfig, for a stored record read back.
 
-    A run records the architecture it built as the mapping of this config's fields, so the
-    record is what a model loaded from that run is built from. Reading it back here rather
-    than in the loader keeps the tuple coercion and the missing-field check beside the rest
-    of the settings handling, and means a record written by an older version of this project
-    fails on a setting it is missing rather than on a model that was built wrong.
+    It is built from the mapping a run recorded, so the tuple coercion and the missing-field
+    check are applied to a record as they are to a file.
 
     Raises:
-        ValueError: The mapping holds a name ``CnnConfig`` does not have, or leaves one of its
+        ValueError: The mapping holds a name CnnConfig does not have, or leaves one of its
             fields without a value.
     """
     return _build(CnnConfig, architecture, {"seed": PROJECT_SEED})
@@ -433,8 +378,10 @@ def cnn_config(architecture) -> CnnConfig:
 
 @lru_cache(maxsize=None)
 def load_nmf(path=None) -> NmfConfig:
-    """The decomposition's settings, from the ``nmf`` block of a job file.
-        path (str | Path | None): A job file to read instead of ``configs/unmix.yaml``.
+    """The decomposition's settings, from the nmf block of a job file.
+
+    Args:
+        path (str | Path | None): A job file to read instead of configs/unmix.yaml.
     """
     file = _job_file("unmix", path)
     return _build(NmfConfig, _read(file)["nmf"], _project_of(file))
@@ -442,10 +389,10 @@ def load_nmf(path=None) -> NmfConfig:
 
 @lru_cache(maxsize=None)
 def load_estimator(path=None) -> EstimatorConfig:
-    """The phase-count bounds, from the ``estimator`` block of a job file.
+    """The phase-count bounds, from the estimator block of a job file.
 
     Args:
-        path (str | Path | None): A job file to read instead of ``configs/unmix.yaml``.
+        path (str | Path | None): A job file to read instead of configs/unmix.yaml.
     """
     file = _job_file("unmix", path)
     return _build(EstimatorConfig, _read(file)["estimator"], _project_of(file))

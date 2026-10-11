@@ -1,12 +1,4 @@
-"""Starts the browser interface on this machine.
-
-    python -m app
-
-The server binds to the loopback address, so the interface is reachable from a
-browser on this desktop and from nowhere else. There is no login, no session
-cookie and no second machine in the design; a port bound to the loopback address
-is what makes that true rather than a promise.
-"""
+"""Starts the browser interface on this machine."""
 
 from __future__ import annotations
 

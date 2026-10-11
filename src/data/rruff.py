@@ -1,17 +1,4 @@
-"""Reads the archive's exported spectra, and the set one training run keeps.
-
-The archive writes one file per measurement: a ``##KEY=VALUE`` header, a blank line, then
-two columns of wavenumber and intensity. Every measurement is exported twice, once as RAW
-and once as Processed (the same measurement with a baseline taken out), so a set read from
-a whole folder holds each measurement twice. Reading the RAW export instead keeps each
-measurement in the set once, which also stops the two halves of a pair from landing on
-opposite sides of a train and test split.
-
-The header names the mineral, its identification status and the laser wavelength. The
-mineral is what a class is. The mineral and the wavelength together are what a substance
-is: spectra of one substance sit on the same bands, so a mixture may only be drawn between
-spectra that agree on both.
-"""
+"""Reads the archive's exported spectra, and the set one training run keeps."""
 
 from __future__ import annotations
 
@@ -26,10 +13,10 @@ logger = logging.getLogger(__name__)
 
 
 def read_header(path):
-    """The ``##KEY=VALUE`` header of one export, read without touching the spectrum body.
+    """The ##KEY=VALUE header of one export, read without touching the spectrum body.
 
-    Keys come back as the file writes them with the leading ``##`` removed, so ``NAMES``
-    and ``RAMAN WAVELENGTH`` are looked up by those names.
+    Keys come back as the file writes them with the leading ## removed, so NAMES and
+    RAMAN WAVELENGTH are looked up by those names.
 
     Args:
         path (str | Path): The export to read.
@@ -59,7 +46,7 @@ def read_export(path):
     Returns:
         tuple[ramanspy.Spectrum, dict] | None: The spectrum and its header, or None for a
         file that holds no spectrum body at all. The header is still read for a file with
-        no body, since its mineral name is what lets the caller account for it.
+        no body.
     """
     lines = Path(path).read_text(encoding="latin-1").replace("\r\n", "\n").splitlines()
     header = {}
@@ -90,7 +77,7 @@ def read_export(path):
 
 
 def mineral(header):
-    """The mineral a spectrum is identified as: the first name in the ``NAMES`` field."""
+    """The mineral a spectrum is identified as: the first name in the NAMES field."""
     return header["NAMES"].split(",")[0].strip()
 
 
@@ -100,12 +87,7 @@ def substance(header):
 
 
 def load_archive(root, folders, pattern):
-    """Every export matching ``pattern`` under each folder, kept to the minerals all share.
-
-    A mineral that only one folder holds would otherwise be read with the weight of that
-    folder's samples rather than of the mineral. Keeping the minerals named in every
-    folder makes the set the same size whoever reads it and in whatever order they name
-    the folders.
+    """Every export matching pattern under each folder, kept to the minerals all share.
 
     Args:
         root (str | Path): The directory the archive was unpacked into.
@@ -150,16 +132,13 @@ def load_archive(root, folders, pattern):
 def select_for_training(spectra, headers, unconfirmed_status, max_wavenumber):
     """The spectra a run trains on, narrowed by two header and axis fields.
 
-    An identification the archive has not confirmed is not a label worth learning, and a
-    spectrum whose axis runs far past the highest band of the set would stretch the shared
-    axis for every spectrum. Both are dropped together here rather than carried and
-    cropped once they are on the grid, so the set the grid is built for is the set that
-    trains.
+    A spectrum is dropped when its STATUS equals unconfirmed_status, or when its axis ends
+    past max_wavenumber.
 
     Args:
-        spectra (Sequence): The spectra to screen, paired with ``headers``.
+        spectra (Sequence): The spectra to screen, paired with headers.
         headers (Sequence[dict]): The header of each spectrum.
-        unconfirmed_status (str): The ``STATUS`` value an identification is dropped at.
+        unconfirmed_status (str): The STATUS value an identification is dropped at.
         max_wavenumber (float): The highest wavenumber a kept spectrum may end on.
 
     Returns:
@@ -182,19 +161,13 @@ def select_for_training(spectra, headers, unconfirmed_status, max_wavenumber):
 
 
 def prune_small_classes(spectra, headers, min_samples):
-    """Drop every mineral the archive holds fewer than ``min_samples`` spectra of.
+    """Drop every mineral the archive holds fewer than min_samples spectra of.
 
-    A mineral with a handful of spectra carries too little to learn a shape from, and the
-    split holds out one spectrum of every class, so a class of two or three would lose a
-    third of itself to the test set and its score would swing on one measurement. Dropping
-    the class rather than repeating its spectra keeps every spectrum the model sees a
-    measurement that was actually taken.
-
-    The count is of the spectra in the set handed here, which is already the set the axis
-    will be built for, so the classes kept are the ones the run can actually train.
+    The spectra are counted by mineral name, and a mineral is kept when its count reaches
+    min_samples. The count is of the spectra in the set handed here.
 
     Args:
-        spectra (Sequence): The spectra to screen, paired with ``headers``.
+        spectra (Sequence): The spectra to screen, paired with headers.
         headers (Sequence[dict]): The header of each spectrum.
         min_samples (int): The fewest spectra a mineral may have and still be kept.
 

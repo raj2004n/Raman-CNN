@@ -1,20 +1,4 @@
-"""Starting a job, watching it, and stopping it.
-
-One job at a time, by design rather than by accident: both heavy jobs are minutes
-long, the machine has one user, and a queue would be state to keep for no one. A
-second request while one is running is refused with the running job named.
-
-The job itself is a child process, started with the spawn context rather than by
-forking the server. A forked child of a threaded process inherits locks and
-sockets it must not touch, and matplotlib and OpenBLAS both hold such state, so
-spawning is the choice that does not depend on what the server happened to be
-doing at the moment. Cancelling is then ``terminate``: the child is killed where
-it stands, which is the only way to interrupt an ``NMF`` that cannot be.
-
-A watcher thread joins the child and then publishes whatever the job produced. It
-runs outside any request, so a load that finishes while nobody is polling the
-status still becomes the session the next request sees.
-"""
+"""Starting one background job, watching it and stopping it."""
 
 from __future__ import annotations
 
@@ -33,7 +17,7 @@ from app import worker
 
 logger = logging.getLogger(__name__)
 
-#: The directory holding one directory per job, below ``artifacts``.
+#: The directory holding one directory per job, below artifacts.
 JOBS_DIRNAME = "jobs"
 
 #: How often the watcher reads the child's state file while the child is running.
@@ -45,8 +29,10 @@ _CONTEXT = multiprocessing.get_context("spawn")
 
 
 def jobs_dir() -> Path:
-    """Returns:
-        Path: ``<artifacts>/jobs``, created if it does not already exist.
+    """The directory holding one directory per job.
+
+    Returns:
+        Path: <artifacts>/jobs, created if it does not already exist.
     """
     directory = artifacts_dir() / JOBS_DIRNAME
     directory.mkdir(parents=True, exist_ok=True)
@@ -59,9 +45,8 @@ class Job:
 
     Attributes:
         id: The identifier the screens poll with.
-        kind: Which job this is, as ``app.worker`` names it.
-        request: The request the child was started with, kept so a failed job can be
-            described from what was asked for rather than from what it managed.
+        kind: Which job this is, as app.worker names it.
+        request: The request the child was started with.
         directory: The job's own directory, holding its request, state and output.
         state: 'running', 'done', 'error' or 'cancelled'.
         step: The step being worked on, or the last one reached.
@@ -105,8 +90,7 @@ def _watch(job: Job, publish) -> None:
 
     Args:
         job (Job): The job being watched.
-        publish (callable): Called with the finished job. For a load, this is what
-            makes the read map the current session.
+        publish (callable): Called with the finished job.
     """
     while job.process.is_alive():
         if job.state != "running":
@@ -156,17 +140,16 @@ def start(kind: str, request: dict, publish=None) -> Job:
     """Starts a job, refusing while another is running.
 
     Args:
-        kind (str): Which job to run, as ``app.worker`` names it.
+        kind (str): Which job to run, as app.worker names it.
         request (dict): What the job should work on, written where the child reads it.
         publish (callable, optional): Called with the finished job, from the watcher
-            thread. Used to make a finished read the current session.
+            thread.
 
     Returns:
         Job: The job that was started.
 
     Raises:
-        RuntimeError: A job is already running. The message names it, since the caller's
-            way out is either to wait for that one or to cancel it.
+        RuntimeError: A job is already running, named in the message.
     """
     global _CURRENT
 
@@ -196,8 +179,10 @@ def start(kind: str, request: dict, publish=None) -> Job:
 
 
 def current() -> Job | None:
-    """Returns:
-        Job or None: The job the server has run or is running, if there has been one.
+    """The job the server is running or last ran.
+
+    Returns:
+        Job or None: That job, or None if there has never been one.
     """
     return _CURRENT
 
@@ -209,10 +194,8 @@ def get(job_id: str) -> Job | None:
         job_id (str): The identifier from a start.
 
     Returns:
-        Job or None: The job, or None when the identifier is not the current one. Only
-        one job is kept, so an identifier from before the last one started is not
-        answerable and a stale page's poll ends rather than reporting another job's
-        progress as its own.
+        Job or None: The job, or None when the identifier is not the current one. Only one
+        job is kept.
     """
     if _CURRENT is not None and _CURRENT.id == job_id:
         return _CURRENT
@@ -227,8 +210,7 @@ def cancel(job_id: str) -> bool:
 
     Returns:
         bool: True when a running job was stopped, False when the identifier names no
-        running job, which is not an error: the job may have finished between the
-        request and this call.
+        running job.
     """
     job = get(job_id)
     if job is None or job.state != "running" or job.process is None:
@@ -249,8 +231,7 @@ def as_dict(job: Job) -> dict:
         job (Job): The job to describe.
 
     Returns:
-        dict: Its identifier, kind, state, step and detail, with the error or the result
-        when it has one.
+        dict: id, kind, state, step and detail, with error and result when they are set.
     """
     return {
         "id": job.id,

@@ -17,18 +17,15 @@ logger = logging.getLogger(__name__)
 class MethodEstimate:
     """What one method found, or why it contributes no number.
 
-    A method ends up with nothing to contribute in two ways: it produced no estimate
-    at all, or it produced one and a bound threw it away. Both are recorded the same
-    way, an empty value with the reason beside it, because from the vote's point of
-    view they are the same thing. A rejection used to be written over with a 1 that
-    then voted with the real answers, which made a discarded guess indistinguishable
-    from a method that had genuinely counted one phase.
+    A method ends up with nothing to contribute in two ways: it produced no estimate at
+    all, or it produced one and a bound threw it away. Both are recorded the same way, an
+    empty value with the reason beside it.
 
     Attributes:
         name: The method, as it is reported to the user.
         value: The number of phases this method suggests, or None.
-        rejected: Why this estimate does not vote, or None when it does. A method
-            that produced nothing carries its reason here too.
+        rejected: Why this estimate does not vote, or None when it does. A method that
+            produced nothing carries its reason here too.
     """
 
     name: str
@@ -51,8 +48,7 @@ class PhaseEstimate:
         confidence: 'high', 'moderate' or 'low' when there is a count, and
             'undetermined' when there is not.
         votes: Every method's report, in the order the methods ran, the rejections
-            and their reasons included, so a caller can show what was discarded and
-            why rather than only the number that survived.
+            and their reasons included.
     """
 
     n: int | None
@@ -63,45 +59,34 @@ class PhaseEstimate:
 def _n_by_pca(hsi_cube):
     """Estimates the number of phases from the shape of the principal components.
 
-    Two readings of one PCA are taken. The first is how many components it takes to
-    describe 80% of the variance, which is a plain fraction of the total. The second
-    looks for the knee in the explained variance of the first ten components, the point
-    where adding another component stops buying much, which suits a set of phases more
-    than the fraction does when the phases differ in strength.
-
-    The bands are scaled to unit variance before the PCA, so the estimate does not turn
-    on the units a band happens to be measured in.
+    Two readings of one PCA are taken: how many components describe 80% of the variance,
+    and the knee in the explained variance of the first ten components. The bands are
+    scaled to unit variance before the PCA.
 
     Args:
-        hsi_cube: The cube to estimate from, with ``spectral_data`` shaped
+        hsi_cube: The cube to estimate from, with spectral_data shaped
             (rows, columns, bands).
 
     Returns:
         tuple: The 80% variance count, and the knee, which is None when the variance
-        curve has no knee at all. A caller reads None as this method having nothing to
-        contribute rather than as an estimate of zero.
+        curve has no knee at all.
     """
-    # get matrix containing spectral data
     X = hsi_cube.spectral_data
 
-    # prepare data to shape (rows * cols, band_lenght), and scale
     rows, cols, b = X.shape
     X = X.reshape(rows * cols, b).astype(np.float64)
     scaler = StandardScaler()
     X = scaler.fit_transform(X)
 
-    # principal components that capture 80% variance
     pca_80 = PCA(n_components=0.8)
     pca_80.fit_transform(X)
     n_80 = pca_80.n_components_
 
-    # principal components by knee method
     pca_elbow = PCA(n_components=10)
     pca_elbow.fit_transform(X)
     ev = pca_elbow.explained_variance_
     x = np.arange(1, 11)
     kn = kneed.KneeLocator(x, ev, curve='convex', direction='decreasing')
-    # None when the curve has no knee, so this method has no estimate to contribute
     n_elbow = kn.elbow
 
     """
@@ -120,24 +105,17 @@ def _n_by_hfc(hsi_cube):
     """Estimates the number of phases by the Hysime, or HFC, virtual dimensionality test.
 
     The test asks how many of the cube's eigenvalues stand out from the noise, at each
-    of several false alarm rates, and returns one count per rate. The rates are asked for
-    across several orders of magnitude because the test's answer moves with the rate,
-    and the estimator picks between the counts rather than being handed one number that
-    hides how firm it is.
-
-    The cube is scaled to 0 to 1 band by band first, since the test compares the spread
-    of one band against the noise in it and would otherwise be reading the units.
+    of several false alarm rates, and returns one count per rate. The cube is scaled to 0
+    to 1 band by band first.
 
     Args:
-        hsi_cube: The cube to estimate from, with ``spectral_data`` shaped
+        hsi_cube: The cube to estimate from, with spectral_data shaped
             (rows, columns, bands).
 
     Returns:
         list[int]: One count per false alarm rate, in the order the rates were given.
     """
-    # get spectral matrix
     X = hsi_cube.spectral_data
-    # sclae spectral matrix
     X = (X - X.min()) / (X.max() - X.min())
 
     hfcvd = material_count.HfcVd()
@@ -146,8 +124,7 @@ def _n_by_hfc(hsi_cube):
     return ns_hfc
 
 def _determine_confidence(ns):
-    """
-    How far the estimates agree with each other.
+    """How far the estimates agree with each other.
 
     Args:
         ns (Sequence[int]): The estimates that counted. A method that produced no
@@ -157,9 +134,6 @@ def _determine_confidence(ns):
     - 'high' three or more estimates, all the same
     - 'moderate' some of them the same, or fewer than three of them
     - 'low' no two of them the same
-
-    A pair that agrees cannot reach 'high'. Three methods agreeing is stronger
-    evidence than two agreeing, and callers read 'high' as a number to rely on.
     """
     values = list(ns)
     if len(values) < 2:
@@ -174,9 +148,7 @@ def _determine_confidence(ns):
 def _check_bound(name, value, cfg):
     """The estimate as a vote, or a rejection saying which bound it broke.
 
-    A method that returned nothing is rejected here as well: there is no number to
-    count, which is the same situation as a number that was thrown away, and the
-    reason records which of the two happened.
+    A method that returned nothing is rejected here as well, with the reason saying so.
     """
     if value is None:
         return MethodEstimate(name, None, "the method produced no estimate")
@@ -193,12 +165,9 @@ def _check_bound(name, value, cfg):
 def _consistent_with_pca(name, ns_hfc, surviving_pca, cfg):
     """The NW-HFC estimate nearest what the surviving PCA estimates agree on.
 
-    HFC-VD reports one count per false alarm rate, so there are seven candidates and
-    the one nearest the PCA estimates is taken as this method's answer. That answer
-    only votes if it is close to the largest PCA estimate, which is what keeps a
-    method that disagrees with the others from deciding the result. With no PCA
-    estimate surviving there is nothing to agree with and the check cannot be made,
-    so this abstains rather than counting as agreement.
+    The HFC-VD count nearest the mean of the surviving PCA estimates is taken, and it
+    votes only if it lies within cfg.hfc_tolerance of the largest PCA estimate. With no
+    PCA estimate surviving it abstains.
     """
     if not surviving_pca:
         return MethodEstimate(name, None, "there was no PCA estimate to compare against")
@@ -221,18 +190,15 @@ def _consistent_with_pca(name, ns_hfc, surviving_pca, cfg):
 def combine(votes, cfg):
     """The phase count the estimates agree on, or None when they do not agree enough.
 
-    A rejected estimate is not a number this rule can use, so the answer is the
-    largest estimate that survived. Fewer than ``cfg.min_votes`` survivors is not a
-    count with weak support, it is no count: reporting the largest of one or two
-    numbers is how a run ends up naming a phase count that nothing in the data
-    supports.
+    The answer is the largest estimate that survived, and fewer than cfg.min_votes
+    survivors gives no count at all.
 
     Args:
-        votes: One ``MethodEstimate`` per method, in the order the methods ran.
+        votes: One MethodEstimate per method, in the order the methods ran.
         cfg (EstimatorConfig): The bounds the rule is applied with.
 
     Returns:
-        PhaseEstimate: the count, its confidence, and the reports it was decided from.
+        PhaseEstimate: The count, its confidence, and the reports it was decided from.
     """
     survivors = [estimate for estimate in votes if estimate.votes]
     if len(survivors) < cfg.min_votes:
@@ -245,8 +211,7 @@ def combine(votes, cfg):
 def _report(estimate, cfg):
     """Logs what each method reported and what was decided from it.
 
-    Every method is named, including the ones that contributed nothing, so a reader can
-    see a discarded estimate and its reason rather than only the number that survived.
+    Every method is named, including the ones that contributed nothing.
     """
     logger.info("-----------------------------")
     logger.info("Final estimates of number of distinct spectra:")
@@ -274,20 +239,16 @@ def _report(estimate, cfg):
 def estimate_phase_number(hsi_cube, cfg=None):
     """Estimates how many distinct spectra the cube holds, and how far to trust that.
 
-    Three methods estimate the count and are combined by ``combine``. Each one
-    reports rather than votes silently, so a method that was rejected or found
-    nothing at all is visible in the result instead of being replaced by a number
-    that then counted.
+    Three methods estimate the count and are combined by combine.
 
     Args:
         hsi_cube: The cube to estimate from.
         cfg (EstimatorConfig, optional): The bounds to apply. Defaults to
-            ``ESTIMATOR_CONFIG``, the bounds in ``configs/unmix.yaml``, which are the
-            values this rule used to spell out in its own body.
+            ESTIMATOR_CONFIG, the bounds in configs/unmix.yaml.
 
     Returns:
-        PhaseEstimate: the count, which is None when the methods did not agree on
-        one, the confidence, and every method's report.
+        PhaseEstimate: The count, which is None when the methods did not agree on one,
+        the confidence, and every method's report.
     """
     if cfg is None:
         cfg = ESTIMATOR_CONFIG

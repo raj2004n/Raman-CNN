@@ -1,17 +1,4 @@
-"""What the heatmap draws, worked out from the session already in memory.
-
-The band image and the two spectra are the parts of the heatmap the pointer touches
-constantly, so they are sent as arrays and drawn in the browser rather than rendered
-as a picture. A slider move is then a message of a few kilobytes instead of a new
-figure, and the band follows the slider without a pause.
-
-The windowing is not reimplemented here. ``query_rolling_auc`` is the one place it is
-written down: it turns a width in cm⁻¹ into a number of bands with a floor of two and
-a cap the caller passes, and each band of the result is one subtraction between two
-bands of the cumulative cube. Keeping the screen on that function is what makes a
-window of 10 cm⁻¹ mean the same thing wherever it is measured, down to which bands it
-spans.
-"""
+"""What the heatmap draws, worked out from the session already in memory."""
 
 from __future__ import annotations
 
@@ -32,11 +19,13 @@ _CACHE: dict = {"key": None, "auc": None, "starts": None, "ends": None, "step": 
 def _window(cube, width_cm: float, session_key):
     """The windowed cube for a width, rebuilt only when the width or map changes.
 
+    The session key and the width are held as the cache key, and query_rolling_auc
+    recomputes the cube when either changes.
+
     Args:
         cube (Cube): The session's cube, its axis and its spectra.
         width_cm (float): The window width in cm⁻¹.
-        session_key: Anything that changes when a different map is loaded, so a width
-            that happens to match the last one does not reuse another map's bands.
+        session_key: Anything that changes when a different map is loaded.
 
     Returns:
         tuple: The areas, the wavenumber each window starts at, the wavenumber each
@@ -52,10 +41,14 @@ def _window(cube, width_cm: float, session_key):
 def _limits(auc_cube):
     """The intensity range the band image is drawn in, and the log range beside it.
 
-    The areas span orders of magnitude and some of them can be negative, so the log
-    range is taken over the areas shifted by whatever it takes to bring the smallest
-    of them above zero. Both ranges are reported: the slider works in whichever scale
-    it is showing, and the image is drawn in plain units either way.
+    The log range is taken over the areas shifted to bring the smallest above zero.
+
+    Args:
+        auc_cube (np.ndarray): The windowed areas over the map.
+
+    Returns:
+        dict: i_min and i_max as the plain range, correction as the shift applied, and
+        log_min and log_max as the log range over the shifted areas.
     """
     i_min = float(np.min(auc_cube))
     i_max = float(np.max(auc_cube))
@@ -74,13 +67,11 @@ def frame(cube, session_key, center: int, width_cm: float, pixel: int) -> dict:
     """Everything the heatmap needs to draw one band and one pixel's spectrum.
 
     Args:
-        cube (Cube): The session's cube. Its arrays are memory-mapped, so this reads
-            the bands it needs and no more.
-        session_key: What identifies the map and how it was derived, so a cached
-            window is not reused across a re-derive.
-        center (int): Which band of the windowed cube to draw. Clamped, because a
-            narrower window leaves fewer bands than a wider one and a slider that was
-            at the end of the old range would otherwise point past the end.
+        cube (Cube): The session's cube. Its arrays are memory-mapped, so only the
+            bands it needs are read.
+        session_key: What identifies the map and how it was derived.
+        center (int): Which band of the windowed cube to draw. Clamped to the window,
+            which holds fewer bands than the map.
         width_cm (float): The window width in cm⁻¹.
         pixel (int): Which pixel's spectrum to send. Clamped to the map.
 
@@ -90,8 +81,8 @@ def frame(cube, session_key, center: int, width_cm: float, pixel: int) -> dict:
 
     Raises:
         ValueError: The window is wider than the spectral range, from
-            ``query_rolling_auc``. The message is the code's own, since the way out is
-            to ask for a smaller window and the message says what the current one is.
+            query_rolling_auc. The message is the code's own and names the current
+            width.
     """
     axis = np.asarray(cube.axis)
     auc_cube, starts, ends, step = _window(cube, width_cm, session_key)

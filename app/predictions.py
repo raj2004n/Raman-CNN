@@ -1,18 +1,4 @@
-"""What the prediction screen needs around the model rather than from it.
-
-The predictions themselves are the framework's own: the job calls the same
-``predict`` the command line calls, so the browser cannot classify a spectrum
-differently. What is here is everything else the screen shows: the runs on disk and
-what each of them recorded, the confidence mask that turns a best guess below the
-threshold into ``Unknown``, and the figure.
-
-Two things are arranged differently from the viewer rather than computed
-differently. The legend is drawn in the page rather than into the figure, so that
-the notes it carries about ``Unknown`` and about the minerals the model has but the
-map does not can sit with it, and the five most likely minerals reach the page as
-data so the hover card is built without a request per move of the pointer. Both come
-from the same arrays the viewer draws its tooltip from.
-"""
+"""What the prediction screen needs around the model rather than from it."""
 
 from __future__ import annotations
 
@@ -72,9 +58,7 @@ def _metrics(metrics) -> str | None:
 def _dataset(manifest) -> str | None:
     """The dataset a run was trained on, with enough of its digest to tell it apart.
 
-    The digest is truncated because the whole of it is sixty-four characters of hex that
-    nobody compares by eye. What it is for is telling two datasets of the same name apart,
-    and a few characters do that.
+    The digest is truncated to its first eleven characters.
     """
     if not manifest.dataset:
         return None
@@ -87,18 +71,15 @@ def _dataset(manifest) -> str | None:
 def facts(manifest) -> list[dict]:
     """What a run recorded, as the rows the facts card lists.
 
-    Every row is present whether or not the run recorded it. Fields were added to the
-    manifest after runs had already been written, and a manifest written before one
-    existed still loads: showing the row as not recorded is what keeps a run that never
-    had a fact apart from a run that was trained without one.
+    One row is produced per reader in FACT_READERS, whether or not the run recorded it.
 
     Args:
         manifest (RunManifest | None): The run's manifest, or None when the file could not
             be read as one.
 
     Returns:
-        list[dict]: One ``label`` and ``value`` per row, with ``value`` None where the run
-        recorded nothing for it.
+        list[dict]: One label and value per row, with value None where the run recorded
+        nothing for it.
     """
     rows = []
     for label, read in FACT_READERS:
@@ -112,17 +93,12 @@ def facts(manifest) -> list[dict]:
 def catalogue() -> dict:
     """The runs on disk, newest first, and where they were looked for.
 
-    The directory comes back with the list so that an empty one can say where it looked.
-    A person whose runs are somewhere else is otherwise looking at a page that says there
-    are none and nothing about where it decided that.
-
-    A manifest is read as JSON here rather than through ``load_run``, which would load
-    every model in the list to answer a question about what they were trained with.
+    Each manifest is read as JSON rather than through load_run, so no model is loaded.
 
     Returns:
-        dict: ``runs`` as entries holding a name, a directory and its facts rows,
-        ``directory`` naming where runs are looked for, and ``threshold`` as the confidence
-        the slider starts at, so the screen's default is the one the code uses.
+        dict: runs as entries holding a name, a directory and its facts rows, directory
+        naming where runs are looked for, and default_threshold as the confidence the
+        slider starts at.
     """
     # Imported here rather than at the top of the module: ``src.cnn.runs`` imports torch,
     # and a server whose Predict screen is never opened should not carry a deep learning
@@ -158,16 +134,13 @@ def resolve_run(name: str) -> Path:
     """The run directory a name or a path from the picker names.
 
     Args:
-        name (str): A run name from the catalogue, or a path to a run directory. The
-            command line offers both, so the screen does too.
+        name (str): A run name from the catalogue, or a path to a run directory.
 
     Returns:
         Path: The run directory.
 
     Raises:
-        FileNotFoundError: Nothing at that name or path holds a manifest, so it is not a
-            run. Refused here rather than inside a job, because a job that would only
-            spend a process finding out has nothing to report that this does not.
+        FileNotFoundError: Nothing at that name or path holds a manifest, so it is not a run.
     """
     from src.cnn import runs
 
@@ -184,8 +157,7 @@ def resolve_run(name: str) -> Path:
 def confidence(labels, top5) -> np.ndarray:
     """The probability of each pixel's best guess, which is what the threshold reads.
 
-    Read from the top five rather than from an array of its own, because that is where the
-    viewer reads it: the first entry of a pixel's list is its top prediction.
+    Read as the probability of the first entry of each pixel's top-five list.
     """
     return np.array([[float(entry[0][1]) for entry in row] for row in top5])
 
@@ -193,25 +165,18 @@ def confidence(labels, top5) -> np.ndarray:
 def apply_threshold(labels, top5, threshold: float) -> dict:
     """The minerals drawn at a threshold, and the colours the legend names them in.
 
-    A pixel whose best guess falls below the threshold reads ``Unknown`` rather than as
-    that mineral. That is the whole effect of the slider: the predictions are already
-    computed, so moving it changes what is drawn and nothing else.
-
-    The colours follow the viewer's rule, assigned in sorted order of the minerals present
-    rather than from a fixed table, because the set on the map changes as the threshold
-    moves and the legend has to be rebuilt with it. Only minerals this map holds are given
-    a colour, so the legend is shorter than the model's class list. A map of three holds
-    three far-apart colours rather than three neighbouring ones.
+    A pixel whose best guess falls below the threshold reads Unknown. The colours are
+    assigned in sorted order of the minerals present, with Unknown taking UNKNOWN_COLOUR.
 
     Args:
-        labels (np.ndarray): The best guess per pixel, as ``predict`` returns it.
-        top5 (np.ndarray): The five most likely per pixel, as ``predict`` returns it.
-        threshold (float): Below this, a pixel reads ``Unknown``.
+        labels (np.ndarray): The best guess per pixel, as predict returns it.
+        top5 (np.ndarray): The five most likely per pixel, as predict returns it.
+        threshold (float): Below this, a pixel reads Unknown.
 
     Returns:
-        dict: ``labels`` masked to the threshold, ``minerals`` in the order they are
-        drawn, ``colours`` as RGBA in that order, and ``index`` giving each pixel the
-        position of its colour, which is what the figure is drawn from.
+        dict: labels masked to the threshold, minerals in the order they are drawn,
+        colours as RGBA in that order, and index giving each pixel the position of its
+        colour, which is what the figure is drawn from.
     """
     masked = np.array(labels, dtype=object).copy()
     masked[confidence(labels, top5) < threshold] = UNKNOWN
@@ -240,9 +205,8 @@ def apply_threshold(labels, top5, threshold: float) -> dict:
 def legend(drawn: dict) -> list[dict]:
     """The mineral rows the page draws beside the map.
 
-    Names and hex colours rather than the viewer's figure-level patches, because the
-    legend is drawn in the page here so that the notes about ``Unknown`` and about the
-    minerals the model has but the map does not can sit with it.
+    Each row is a name and a hex colour, the legend being drawn in the page rather than into
+    the figure.
     """
     return [
         {"name": name, "colour": to_hex(colour)}
@@ -253,17 +217,14 @@ def legend(drawn: dict) -> list[dict]:
 def save_predictions(directory, labels, top5, run: str) -> Path:
     """Writes the per-pixel predictions beside the job's other files.
 
-    Written as JSON because a mineral name is not a number: the labels are strings and the
-    pairs are strings with probabilities, and an array of those is an array of objects that
-    only a pickled file could round-trip. What reads it back is either the page, which
-    wants text, or the re-render, which wants the same two arrays.
+    The table is JSON holding the run, the labels as strings and the five most likely as a
+    label with a probability, written to PREDICTIONS_NAME in the given directory.
 
     Args:
         directory (Path): The job's own directory.
         labels (np.ndarray): The best guess per pixel.
         top5 (np.ndarray): The five most likely per pixel.
-        run (str): The run the prediction was made with, recorded so the file says which
-            model produced it.
+        run (str): The run the prediction was made with.
 
     Returns:
         Path: Where the table was written.
@@ -282,11 +243,11 @@ def save_predictions(directory, labels, top5, run: str) -> Path:
 
 
 def load_predictions(directory) -> dict:
-    """Reads back the table ``save_predictions`` wrote.
+    """Reads back the table save_predictions wrote.
 
     Raises:
         FileNotFoundError: The job has no table, which is what a job that refused the run
-            leaves behind, since it had nothing to predict.
+            leaves behind.
     """
     return json.loads((Path(directory) / PREDICTIONS_NAME).read_text(encoding="utf-8"))
 
@@ -304,13 +265,11 @@ def _stored(directory, threshold: float) -> dict:
 def render(directory, threshold: float, name: str = MAP_NAME) -> dict:
     """Draws the mineral map at a threshold, into the job's own directory.
 
-    No model runs here. The predictions were computed when the job ran, and the threshold
-    only decides which of them are drawn as ``Unknown``, which is what makes the slider
-    something to move rather than something to answer once.
+    No model runs here: the threshold only decides which pixels are drawn as Unknown.
 
     Args:
         directory (Path): The job's directory, holding the predictions.
-        threshold (float): Below this, a pixel is drawn as ``Unknown``.
+        threshold (float): Below this, a pixel is drawn as Unknown.
         name (str): The file name to write inside that directory.
 
     Returns:
@@ -330,15 +289,12 @@ def render(directory, threshold: float, name: str = MAP_NAME) -> dict:
 def export(directory, threshold: float, name: str = EXPORT_NAME) -> Path:
     """Writes the map as a file that can be read away from the screen.
 
-    Drawn at the size, and with the title and the legend, that the command line saves it
-    with, because a file under ``outputs`` is looked at on its own: a bare map with no key
-    would be a picture of colours, and the threshold it was drawn at is the one thing
-    about it that cannot be seen.
+    Drawn at the size, and with the title and the legend, that the command line saves it with.
 
     Args:
         directory (Path): The job's directory, holding the predictions.
-        threshold (float): Below this, a pixel is drawn as ``Unknown``.
-        name (str): The file name under ``outputs``.
+        threshold (float): Below this, a pixel is drawn as Unknown.
+        name (str): The file name under outputs.
 
     Returns:
         Path: Where the figure was written.

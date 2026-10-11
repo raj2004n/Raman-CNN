@@ -1,17 +1,4 @@
-"""One job, run in its own process.
-
-Started by :mod:`app.jobs` with a directory holding a ``job.json`` request. It
-writes ``state.json`` as it moves through its steps so the server can report where
-it is, and it writes its output beside that. Nothing here talks to the server, and
-nothing here imports the web framework: a job that only needs the analysis code
-should not start a second copy of the server to do its work.
-
-Running in a child process is what makes a job cancellable. The unmixing job is
-the one that needs it: scikit-learn's ``NMF`` takes a fixed number of iterations
-with no way to interrupt them from inside, so the only place a cancel can land is
-the process boundary. A prediction is one pass per row of pixels through the
-network, and is cancellable for the same reason.
-"""
+"""One job, run in its own process."""
 
 from __future__ import annotations
 
@@ -40,16 +27,10 @@ ARRAYS_DIRNAME = "session"
 
 
 class Reporter:
-    """Keeps ``state.json`` up to date for the server to read.
+    """Keeps state.json up to date for the server to read.
 
-    Every write is a whole file replacement, so a reader never sees a half-written
-    state: it either reads the previous step or the next one.
-
-    Each step is also printed to this process's own output, which is the server's
-    console. Printing rather than logging, for the same reason the command line prints
-    its dialogue: this is a process entry point saying what it is doing, and the person
-    watching the server's output is who that is for. ``logs.configure`` is still called,
-    so anything the library under ``src`` reports arrives on the same console.
+    Every write replaces the whole file, so a reader sees either the previous step or the
+    next one. Each step is also printed to this process's output.
     """
 
     def __init__(self, directory: Path):
@@ -86,22 +67,15 @@ class Reporter:
 def build(directory: Path, request: dict, reporter: Reporter) -> dict:
     """Reads a map once and writes the session it becomes.
 
-    The whole read happens here, in one pass over the files, and what it leaves
-    behind is the arrays the screens memory-map. Progress is reported by step rather
-    than by file: ``get_cumulative_hsi_cube`` walks the grid internally with no hook
-    to report against, so a per-file count would be invented here rather than
-    measured.
-
-    The same function serves a first load and a re-derive. Loading reads the map with
-    no preprocessing and no crop, because the pipeline and the spectral range belong to
-    the screens that use them; a re-derive carries the pipeline and the range the
-    heatmap top bar was set to and replaces the session with the result. Both are the
-    same read, so they are the same code.
+    Progress is reported by step rather than by file, since get_cumulative_hsi_cube walks
+    the grid with no hook to report against. The same function serves a first load and a
+    re-derive: loading applies no pipeline and no crop, and a re-derive carries the pipeline
+    and range from the heatmap top bar and replaces the session with the result.
 
     Args:
         directory (Path): This job's directory, which the arrays are written into.
-        request (dict): ``path``, ``rows`` and ``cols`` of the map to read, with
-            ``pipeline_id`` and the ``start`` and ``end`` bounds when re-deriving.
+        request (dict): path, rows and cols of the map to read, with pipeline_id and the
+            start and end bounds when re-deriving.
         reporter (Reporter): Where progress is recorded.
 
     Returns:
@@ -144,28 +118,20 @@ def build(directory: Path, request: dict, reporter: Reporter) -> dict:
 def decompose(directory: Path, request: dict, reporter: Reporter) -> dict:
     """Unmixes a map once, and draws what came out of it.
 
-    The map is read here rather than taken from the session, because the decomposition is
-    over raw intensities: the preprocessing it runs behind is its own, and a map the
-    heatmap screen derived with a pipeline is not a reason for this to unmix spectra that
-    already had one applied. The read is the same call the load job makes, in this
-    process, so the map the server is holding is untouched by anything this job does.
-
-    When the estimator names no count there is nothing to decompose with, so the job
-    finishes having produced the report and no panels. That is a finished job rather than
-    a failed one: the estimator's findings are the answer, and inventing a count to
-    decompose with would be the thing the rule exists to prevent.
+    The map is read from raw intensities here rather than taken from the session, since the
+    preprocessing is the decomposition's own. When the estimator names no count the job
+    finishes with the report and no panels, which is a finished job rather than a failed one.
 
     Args:
         directory (Path): This job's directory, which the figures are written into.
-        request (dict): ``path``, ``rows`` and ``cols`` of the map, ``count`` as the
-            component count to use or None to estimate one, and the ``start`` and ``end``
-            bounds to crop to before decomposing.
+        request (dict): path, rows and cols of the map, count as the component count to use
+            or None to estimate one, and the start and end bounds to crop to before
+            decomposing.
         reporter (Reporter): Where progress is recorded.
 
     Returns:
-        dict: The record the server reports to the screen, holding the count, the
-        estimator's report when one was taken, the range that was decomposed, and the
-        names of the figures.
+        dict: The record the server reports to the screen, holding the count, the estimator's
+        report when one was taken, the range that was decomposed, and the names of the figures.
     """
     path = request["path"]
     rows = int(request["rows"])
@@ -213,26 +179,20 @@ def decompose(directory: Path, request: dict, reporter: Reporter) -> dict:
 def classify(directory: Path, request: dict, reporter: Reporter) -> dict:
     """Predicts a mineral for every pixel of a map, and draws the map of them.
 
-    The prediction is the framework's own call, so a browser run and a command line run
-    classify a spectrum the same way. It reads the map files itself, which is also why the
-    run it is given is a full path: this job is a separate process, and it does not share
-    the server's idea of where artifacts are kept.
-
-    A refusal is reported as this job's answer rather than as a failure. ``predict``
-    documents ``ValueError`` as the two guards it applies, a model that disagrees with its
-    own manifest and a map whose measured range does not cover the range the model was
-    trained on, and both of them exist because the model would answer anyway. The answer
-    is the reason it is not shown, so the job finished and produced it.
+    The prediction is predict's own call, and the run is given as a full path because this
+    job is a separate process that does not share the server's idea of where artifacts are
+    kept. A refusal from predict's ValueError guards is reported as this job's answer rather
+    than as a failure.
 
     Args:
         directory (Path): This job's directory, which the predictions and the figure go in.
-        request (dict): ``run_path`` as the trained run to predict with, and ``path``,
-            ``rows`` and ``cols`` of the map to predict over.
+        request (dict): run_path as the trained run to predict with, and path, rows and cols
+            of the map to predict over.
         reporter (Reporter): Where progress is recorded.
 
     Returns:
-        dict: The run, the threshold the figure was drawn at and its legend, or
-        ``refused`` and the guard's own words.
+        dict: The run, the threshold the figure was drawn at and its legend, or refused and
+        the guard's own words.
     """
     run_path = request["run_path"]
     path = request["path"]
@@ -270,9 +230,8 @@ HANDLERS = {"load": build, "derive": build, "unmix": decompose, "predict": class
 def run(directory: str) -> None:
     """Runs one job and records how it went.
 
-    Never raises: an exception here would end the process with a traceback and leave
-    the server with a job that stopped and no reason written down, so it is caught and
-    put in the state file where the screen can show it.
+    Never raises: an exception is caught, recorded in the state file, and a traceback
+    written beside it.
 
     Args:
         directory (str): The job's directory, holding the request to run.

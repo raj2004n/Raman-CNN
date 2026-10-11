@@ -1,23 +1,4 @@
-"""The maps the interface has opened before, as a list of names and paths.
-
-An entry is a label, a path relative to the map root, and the grid the map was read with.
-The list is not a copy of anything: it points at a directory that already exists, so a map
-is in one place on disk. Renaming an entry's path moves that directory and deleting an
-entry removes it, which is why every path is resolved against the root before it is used
-and one that climbs out is refused.
-
-The grid is kept because a map cannot be read without one and the shape of a directory is
-not something the app can work out for itself: the files are numbered, and the same count
-of them can be laid out several ways. Keeping the size the map was read with is what lets
-the list open a map in one press.
-
-The list is a single file under ``artifacts``, beside the session and the runs. It
-survives a container rebuild and stays out of the user's maps, at the cost that a new
-machine starts with an empty list even though the maps are still on disk.
-
-Nothing here imports the web framework. The list is changed from the server's watcher
-thread as a read finishes, and that thread has no request to answer.
-"""
+"""The saved-maps list and the operations that read and change it."""
 
 from __future__ import annotations
 
@@ -30,7 +11,7 @@ from src.paths import artifacts_dir, data_root
 
 logger = logging.getLogger(__name__)
 
-#: The file the list is written to, below ``artifacts``.
+#: The file the list is written to, below artifacts.
 SAVED_MAPS_NAME = "saved_maps.json"
 
 #: The key the entries are held under. The file is an object rather than a bare list so
@@ -40,8 +21,10 @@ ENTRIES_KEY = "entries"
 
 
 def saved_maps_path() -> Path:
-    """Returns:
-        Path: ``<artifacts>/saved_maps.json``, whether or not it exists.
+    """The path the saved-maps list is written to.
+
+    Returns:
+        Path: <artifacts>/saved_maps.json, whether or not it exists.
     """
     return artifacts_dir() / SAVED_MAPS_NAME
 
@@ -58,11 +41,8 @@ def _is_entry(value) -> bool:
 def _grid_size(entry: dict) -> dict:
     """The rows and columns an entry holds, if it holds a usable pair.
 
-    A file written before the size was kept, or one edited by hand, may have neither, one,
-    or something that is not a count. None of those can lay out a map, so they are left out
-    of the entry rather than passed on as a size the screen would try to read with. A
-    boolean is refused as well: it is an int as far as Python is concerned, and ``true`` is
-    not a grid.
+    A value counts only when it is an int other than a bool and greater than zero, and an
+    entry missing either key comes back empty.
     """
     size = {}
     for key in ("rows", "cols"):
@@ -75,14 +55,11 @@ def _grid_size(entry: dict) -> dict:
 def entries() -> list[dict]:
     """The saved maps, most recently opened first.
 
-    A file that is missing is an empty list rather than an error, since a fresh install
-    has nothing saved. One that cannot be read is reported and treated the same way: a
-    file that cannot be parsed has no entries to offer, and refusing every screen over it
-    would trade one broken file for a broken interface.
+    A file that is missing or cannot be read is an empty list rather than an error.
 
     Returns:
-        list of dict: Each entry's ``label`` and ``path``, and its ``rows`` and ``cols``
-        when it holds a pair, in the order they are listed.
+        list of dict: Each entry's label and path, and its rows and cols when it holds a
+        pair, in the order they are listed.
     """
     path = saved_maps_path()
     if not path.is_file():
@@ -120,9 +97,7 @@ def relative(directory) -> str | None:
 
     Returns:
         str or None: The path relative to the map root, or None when the directory is
-        empty, is the root itself, or lies outside it. A map outside the root cannot be
-        named by the list, so it is opened without being saved rather than saved under a
-        path that a later rename or delete would refuse to touch.
+        empty, is the root itself, or lies outside it.
     """
     if not str(directory).strip():
         return None
@@ -136,11 +111,7 @@ def relative(directory) -> str | None:
 def _under_root(stored: str) -> Path:
     """The directory a stored path names, checked to be inside the map root.
 
-    What is stored is relative, so an entry cannot point anywhere on its own; what it can
-    still do is climb, since ``..`` is an ordinary path component and the file is a text
-    file the user can edit. Every path is resolved and then required to be below the root
-    before it is used, which is what keeps a rename or a delete inside the user's own
-    maps.
+    The stored path is resolved against data_root and required to be below it.
 
     Raises:
         ValueError: The path is the root itself, or it climbs out of it.
@@ -167,10 +138,7 @@ def _find(saved: list[dict], stored: str) -> dict:
 def _check_name(name: str) -> None:
     """Refuses a name that is not a plain folder name.
 
-    A rename reaches the filesystem, so the name has to be one component and nothing
-    that would move the directory to another place: a separator would make the move
-    somewhere other than inside the root, and a leading dot would hide the folder the
-    picker is meant to offer.
+    A name is accepted only when it is one path component and does not start with a dot.
 
     Raises:
         ValueError: The name is empty, names another path, or is hidden.
@@ -182,22 +150,18 @@ def _check_name(name: str) -> None:
 def remember(label: str, directory, rows=None, cols=None) -> dict | None:
     """Records a map as opened, most recently first.
 
-    Called when a read becomes the session. A map that is already saved is moved to the
-    front rather than added again, so the list follows what is being worked on and never
-    holds the same path twice.
+    An entry already at that path is moved to the front rather than added again.
 
     Args:
         label (str): What to call the map. The directory's own name is used when this is
-            empty, which is the name the session already reports.
+            empty.
         directory: The map directory that was read.
-        rows, cols (int, optional): The grid the map was read with. A read always has one,
-            so these are given whenever the entry comes from a read. A grid already on the
-            entry is kept when they are not, so a caller that only knows the label cannot
-            take away the size that makes the map loadable.
+        rows, cols (int, optional): The grid the map was read with. A grid already on the
+            entry is kept when these are not given.
 
     Returns:
         dict or None: The entry as written, or None when the directory is outside the map
-        root and so cannot be named by the list.
+        root.
     """
     stored = relative(directory)
     if stored is None:
@@ -243,8 +207,7 @@ def rename_label(stored: str, label: str) -> list[dict]:
 def rename_path(stored: str, name: str) -> list[dict]:
     """Renames the directory a saved map names, and the path the entry stores.
 
-    The label is left alone. It is the user's own name for the map and the folder's name
-    is the computer's, so moving the folder does not restate what the map is called.
+    The label is left alone.
 
     Args:
         stored (str): The entry's path, as the list holds it.
@@ -281,9 +244,7 @@ def rename_path(stored: str, name: str) -> list[dict]:
 def delete(stored: str) -> list[dict]:
     """Removes a saved map: the entry, and the directory it names.
 
-    The entry is looked up before anything is removed, so this can only ever delete a
-    directory the list already names. The screen confirms before it calls this, because
-    it reaches the disk and there is no undo.
+    The entry is looked up before anything is removed.
 
     Args:
         stored (str): The entry's path, as the list holds it.

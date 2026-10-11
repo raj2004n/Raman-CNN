@@ -1,19 +1,4 @@
-"""The one map the interface holds, as files on disk.
-
-The screens work on one map at a time, and the map is read from disk once. That
-read writes the loader's four arrays as ``.npy`` files in a session directory, and
-the server memory-maps them from there, so a band and a spectrum cost no disk
-access and the data behind them is the same object for every screen.
-
-Making the session a directory rather than an object in memory is what makes "one
-map at a time" a property of the filesystem: loading another map replaces the
-directory, and there is nowhere for a second map to live. A half-written session
-is never the current one, because the arrays are written into a job's own
-directory and moved into place only once the whole read has finished.
-
-Nothing here imports the web framework. The job worker runs in a separate process
-and imports this module to write a session, and that process has no server in it.
-"""
+"""The one map the interface holds, as files on disk."""
 
 from __future__ import annotations
 
@@ -45,8 +30,10 @@ ARRAY_NAMES = ("cube", "spectra", "axis", "pixel_map")
 
 
 def sessions_dir() -> Path:
-    """Returns:
-        Path: ``<artifacts>/sessions``, created if it does not already exist.
+    """The directory holding sessions.
+
+    Returns:
+        Path: <artifacts>/sessions, created if it does not already exist.
     """
     directory = artifacts_dir() / SESSIONS_DIRNAME
     directory.mkdir(parents=True, exist_ok=True)
@@ -54,8 +41,10 @@ def sessions_dir() -> Path:
 
 
 def current_path() -> Path:
-    """Returns:
-        Path: The session directory in use, whether or not it holds anything yet.
+    """The session directory in use.
+
+    Returns:
+        Path: The current session directory, whether or not it holds anything yet.
     """
     return sessions_dir() / CURRENT_NAME
 
@@ -65,8 +54,7 @@ def metadata() -> dict | None:
 
     Returns:
         dict or None: The recorded facts about the loaded map, or None when no map is
-        loaded. A directory without its record is treated as no session rather than as
-        one with unknown contents, since there is nothing to draw from it.
+        loaded. A directory without its record is treated as no session.
     """
     path = current_path() / META_NAME
     if not path.is_file():
@@ -98,10 +86,8 @@ def load_cube() -> Cube | None:
 def write(directory: Path, cube: Cube, facts: dict) -> dict:
     """Writes a cube and its record into a directory, to be moved into place later.
 
-    Called from the job process, which is why it takes the directory to write into
-    rather than writing to the current session directly: the parent decides when a
-    finished read becomes the session, and a read that fails part way leaves the map
-    that was already loaded alone.
+    Each array is saved as its own .npy file, then the record as session.json with a
+    session id and the load time added.
 
     Args:
         directory (Path): The directory to write into, created if absent.
@@ -131,19 +117,18 @@ def write(directory: Path, cube: Cube, facts: dict) -> dict:
 def replace_with(directory: Path) -> dict:
     """Makes a finished read the current session, releasing whatever was loaded.
 
-    The directory that was current is moved aside rather than deleted first, so the
-    session is out of the way before the new one takes its name and there is no
-    moment where the name points at a directory that is being written into.
+    The current directory is renamed aside, the new one renamed into place, then the
+    aside copy removed.
 
     Args:
-        directory (Path): A directory written by :func:`write`.
+        directory (Path): A directory written by write.
 
     Returns:
         dict: The record the new session was written with.
 
     Raises:
         FileNotFoundError: The directory holds no session record, so it is not a
-            finished read and must not become the one in use.
+            finished read.
     """
     record = json.loads((directory / META_NAME).read_text(encoding="utf-8"))
     current = current_path()

@@ -11,19 +11,13 @@ from scipy.integrate import cumulative_trapezoid
 class Cube:
     """A cube of values per pixel together with the arrays that describe it.
 
-    ``get_cumulative_hsi_cube`` used to return these four as a tuple, which callers
-    unpacked by position. A tuple says nothing about the order, so a change to the order
-    was invisible at every call site, and a viewer that needed only the axis still had to
-    name the other three.
-
     Attributes:
         cube: The values, shaped (rows, cols, bands).
         spectra: One row per pixel holding the preprocessed spectrum the cube was built
             from, shaped (rows * cols + 1, bands). Row 0 is unused, because pixel
             numbering starts at 1.
         axis: The wavenumber axis the bands sit on, after any cropping, shaped (bands,).
-        pixel_map: The pixel number at each position, shaped (rows, cols), which is what
-            turns a click on an image back into a spectrum.
+        pixel_map: The pixel number at each position, shaped (rows, cols).
     """
 
     cube: np.ndarray
@@ -33,20 +27,17 @@ class Cube:
 
 
 def load_CNN_data(path="~/Code/Data_SH/poor_unoriented"):
-    """Loads Raman Spectra dataset from RRUFF for training the CNN model.
+    """Loads a Raman spectra dataset from RRUFF for training the CNN model.
 
-    The spectra come back in the order the files are read, which is the order
-    ``glob`` returns them in rather than a sorted one. That order reaches the
-    training split, since the split is over positions rather than over names, so a
-    replay has to reproduce it. The run record keeps a digest of it for that reason,
-    and ``runs.dataset_order_digest`` computes the same list the same way.
+    The spectra come back in the order the files are read, which is the order glob
+    returns them in rather than a sorted one.
 
     Args:
         path (str, optional): File path for the dataset.
             Defaults to "~/Code/Data_SH/poor_unoriented".
 
     Returns:
-        SpectralContainer, List[dict]: RamanSPy spectral container containing spectra and metadata
+        tuple: A RamanSPy spectral container of the spectra and their metadata.
     """
     path = os.path.expanduser(path)
     spectra, metadata = rp.datasets.rruff(path, download=False)
@@ -59,7 +50,7 @@ def read_spectrum(file):
     wavenumber and the intensity.
 
     Args:
-        file (str or Path): The ``.txt`` file to read.
+        file (str or Path): The .txt file to read.
 
     Returns:
         tuple: The wavenumbers as a list, and the intensities as an array.
@@ -70,8 +61,7 @@ def read_spectrum(file):
 def build_pipeline(pipeline_id, normalisation_pixelwise=True, fingerprint=False):
     """The preprocessing protocol a pipeline id names.
 
-    The ids are the ones the command line offers, and the protocols are the three from
-    Georgiev et al. (2023).
+    The protocols are the three from Georgiev et al. (2023).
 
     Args:
         pipeline_id (int): 0 for no preprocessing, 1 to 3 for protocols P1 to P3.
@@ -99,8 +89,8 @@ def build_pipeline(pipeline_id, normalisation_pixelwise=True, fingerprint=False)
 def crop_axis(spectral_axis, start=None, end=None):
     """Narrows a wavenumber axis to a range, and says which bands that leaves.
 
-    A bound does not have to be a wavenumber the axis holds: each is found by binary
-    search, so a bound lying between two bands cuts at the band above it.
+    A bound need not be a wavenumber the axis holds: each is found by binary search, so
+    a bound between two bands cuts at the band above it.
 
     Args:
         spectral_axis: The wavenumbers, one per band.
@@ -108,8 +98,7 @@ def crop_axis(spectral_axis, start=None, end=None):
 
     Returns:
         tuple: The cropped axis, and the start and end indexes it was taken from. The
-        end index is exclusive, so the indexes crop a matching intensity array, which is
-        what the callers need them for.
+        end index is exclusive, so the indexes crop a matching intensity array.
     """
     spectral_axis = np.array(spectral_axis)
     start_idx = np.searchsorted(spectral_axis, start) if start is not None else 0
@@ -119,9 +108,7 @@ def crop_axis(spectral_axis, start=None, end=None):
 def get_raw_hsi_cube(path, x, y, start=None, end=None):
     """Loads the grid as a cube of intensities, with no preprocessing applied.
 
-    The wavenumber axis is read from one file and taken to be the same in all of them,
-    which is how the exported files are written. This is the cube the phase
-    decomposition viewer unmixes, and what it unmixes it from before any pipeline.
+    The wavenumber axis is read from one file and taken to be the same in all of them.
 
     Args:
         path: Directory holding the .txt spectra.
@@ -136,18 +123,16 @@ def get_raw_hsi_cube(path, x, y, start=None, end=None):
     # addressed in everywhere below: (row, column), never (column, row).
     grid = RamanGrid(path, x, y)
 
-    # read spectral axis from first file only, same across all so its fine
+    # read the spectral axis from the first file only; it is the same across all
     files = grid.get_sorted_files()
     spectral_axis, _ = read_spectrum(files[0])
 
-    # crop spectral axis and get start and end indexes of cropping region
     spectral_axis, start_idx, end_idx = crop_axis(spectral_axis, start, end)
 
     spectral_data = np.zeros((x, y, len(spectral_axis)))
 
     for file, row, col in grid.traverse():
         _, intensity = read_spectrum(file)
-        # crop spectral_data to match spectral_axis, assign to spectral_data
         spectral_data[row, col] = intensity[start_idx:end_idx]
     
     return rp.SpectralImage(spectral_data, spectral_axis)
@@ -156,8 +141,8 @@ def get_cumulative_hsi_cube(path, x, y, pipeline_id, start=None, end=None):
     """Loads the grid, preprocesses each pixel, and integrates each spectrum.
 
     The cube holds the cumulative trapezoidal integral of every preprocessed spectrum,
-    so a band of it is the area under the spectrum up to that wavenumber, and the
-    difference between two bands is the area between them.
+    so a band is the area under the spectrum up to that wavenumber and the difference
+    between two bands is the area between them.
 
     Args:
         path: Directory holding the .txt spectra.
@@ -166,49 +151,39 @@ def get_cumulative_hsi_cube(path, x, y, pipeline_id, start=None, end=None):
         start, end: Wavenumber bounds to crop to. Either may be None.
 
     Returns:
-        Cube: the cumulative cube, the spectra behind it, the cropped axis, and the
+        Cube: The cumulative cube, the spectra behind it, the cropped axis, and the
         pixel number at each position.
     """
-    # grid object to traverse through the grid
     grid = RamanGrid(path, x, y)
 
-    # build pipeline and cropper
     pipeline = build_pipeline(pipeline_id)
     cropper = rp.preprocessing.misc.Cropper(region=(start, end))
 
-    # get lenght of cropped spectral axis
     files = grid.get_sorted_files()
     spectral_axis, _ = read_spectrum(files[0])
-    ref_spectrum = rp.Spectrum(np.zeros(len(spectral_axis)), spectral_axis) # reference spectrum
-    ref_spectrum = cropper.apply(ref_spectrum) # crop reference spectrum
+    ref_spectrum = rp.Spectrum(np.zeros(len(spectral_axis)), spectral_axis)
+    ref_spectrum = cropper.apply(ref_spectrum)
     cropped_axis = ref_spectrum.spectral_axis
-    n = len(cropped_axis) # length of cropped spectral axis
+    n = len(cropped_axis)
 
-    # initialise variables
     cumulative_cube = np.zeros((x, y, n)) # will hold the cumulative area
     spectra_list = np.zeros((x * y + 1, n)) # will hold the spectrum for each pixel
-    pixel_map = np.zeros((x, y), dtype=int) # need this later for plotting
+    pixel_map = np.zeros((x, y), dtype=int) # the pixel number at each position
 
-    # initial start at pixel 1
-    pixel = 1 
-    # traverse through full grid of data
+    pixel = 1
     for file, row, col in grid.traverse():
-        # get and prepare spectrum
         spectral_axis, spectral_data = read_spectrum(file)
         spectrum = rp.Spectrum(spectral_data, spectral_axis)
         spectrum = cropper.apply(spectrum)
         if pipeline is not None:
             spectrum = pipeline.apply(spectrum)
 
-        # store spectral data
         spectral_data = spectrum.spectral_data # intensities
         spectra_list[pixel] = spectral_data
 
-        # store the cumulative sum using trapezoidal integration
         cum = cumulative_trapezoid(spectral_data, cropped_axis, initial=0) # returns n-1 vals so prepend 0 to get n vals
         cumulative_cube[row, col] = cum
 
-        # store pixel and update
         pixel_map[row, col] = pixel
         pixel += 1
 

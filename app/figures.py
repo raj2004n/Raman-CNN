@@ -1,20 +1,4 @@
-"""Figures drawn on the server and written as files.
-
-The band image and the two spectra are drawn in the browser, because the pointer
-touches them constantly and a request per slider move would be felt. What is left is
-what a person asks for once and then looks at: the end-member spectra, the abundance
-maps, the prediction map, and the heatmap exported as a picture. Those are drawn here
-with matplotlib and written as PNGs.
-
-The heatmap export is built from the same payload the screen draws from, so the file
-and the screen show the same band, the same window and the same pixel rather than two
-nearly equal renderings of the same state. The unmixing's two panels are drawn through
-RamanSPy's own plotting calls, which are the ones the command line draws them with, and
-written into the job's directory rather than into ``outputs``: they are one job's
-result, and nothing but that job's own page asks for them. The prediction map is drawn
-both ways, once into the job's directory for the page and once into ``outputs`` when it
-is exported, where it carries the title and the legend a file read on its own needs.
-"""
+"""Figures drawn on the server and written out as PNG files."""
 
 from __future__ import annotations
 
@@ -77,6 +61,9 @@ def heatmap_png(cube, session_key, center: int, width_cm: float, pixel: int,
                 name: str = "heatmap.png") -> Path:
     """Draws the heatmap as it stands and writes it beside the other outputs.
 
+    The band, axis and spectrum come from frames.frame, and the figure is written to
+    output_path(name).
+
     Args:
         cube (Cube): The session's cube.
         session_key: What identifies the map and its derivation, for the window cache.
@@ -84,15 +71,14 @@ def heatmap_png(cube, session_key, center: int, width_cm: float, pixel: int,
         width_cm (float): The window width in cm⁻¹.
         pixel (int): The pixel whose spectrum is drawn.
         i_min, i_max (float or None): The intensity range the screen is drawing the map
-            in, so the file carries the picture that was on screen rather than the whole
-            range the data happens to span. Left out, the range is the data's own.
-        name (str): The file name under ``outputs/``.
+            in. Left out, the range is the data's own.
+        name (str): The file name under outputs/.
 
     Returns:
         Path: Where the figure was written.
 
     Raises:
-        ValueError: The window is wider than the spectral range, from ``frames``.
+        ValueError: The window is wider than the spectral range, from frames.
     """
     apply_theme()
     data = frames.frame(cube, session_key, center, width_cm, pixel)
@@ -157,14 +143,8 @@ def heatmap_png(cube, session_key, center: int, width_cm: float, pixel: int,
 def unmix_pngs(phases, axis, abundance_maps, directory) -> dict:
     """Draws an unmixing's end-member spectra and its abundance maps.
 
-    One file per panel rather than one figure holding all of them: the screen lays the
-    maps out in a grid of its own, and a panel then sizes in the page like any other
-    image. The viewer's rule for how many go in a row, a square grid up to ten and one
-    per row beyond that, is a layout rather than a drawing, so it is the screen's.
-
-    Each map is drawn scaled to its own component, which is what the viewer's default
-    does and what its colour bar states. Two panels are therefore not comparable by
-    colour alone, which the screen says beside them.
+    One file is written per panel, each through RamanSPy's plotting calls, into the job's
+    own directory, and each map is scaled to its own component.
 
     Args:
         phases (list): One end-member spectrum per component.
@@ -173,10 +153,8 @@ def unmix_pngs(phases, axis, abundance_maps, directory) -> dict:
         directory (Path): The job's own directory, which the files are written into.
 
     Returns:
-        dict: The name of the spectra figure under ``spectra``, and one name per component
-        under ``maps``, in component order. Names rather than full paths, because they are
-        what the page asks the server for and a path would carry the server's directories
-        into the browser.
+        dict: The name of the spectra figure under spectra, and one name per component
+        under maps, in component order. Names rather than full paths.
     """
     apply_theme()
     directory.mkdir(parents=True, exist_ok=True)
@@ -213,26 +191,21 @@ def prediction_png(index, colours, path, threshold=None, legend=None, size=(6, 6
                    pad_inches=None) -> Path:
     """Draws the predicted mineral per pixel, one colour each.
 
-    The colours are handed in already assigned rather than chosen here, because which
-    mineral gets which colour depends on the set the map holds, and that set is what the
-    legend beside the figure lists. Both come from the same list, so a swatch and a pixel
-    cannot disagree.
+    The index is drawn through a ListedColormap of the colours and written to path at 150
+    dpi.
 
     Args:
-        index (np.ndarray): The position in ``colours`` of each pixel's mineral, shaped
+        index (np.ndarray): The position in colours of each pixel's mineral, shaped
             like the grid.
         colours (list): One RGBA per mineral, in the order the index refers to them.
         path (Path): Where to write the figure. Its directory is created.
-        threshold (float, optional): Named in a title when given. Left out for the copy
-            the page shows, whose slider already states it.
+        threshold (float, optional): Named in a title when given; the page's copy leaves
+            it out.
         legend (list, optional): Mineral names to label the colours with, in the same
             order. Left out for the copy the page shows, which draws its own legend.
         size (tuple): The figure's size in inches.
         pad_inches (float, optional): Margin kept around the figure. Left out, matplotlib's
-            own default applies, which is what an exported file wants so that a legend
-            outside the axes is not cropped. The page's copy passes zero, because the page
-            turns a pointer position into a pixel by measuring against the image and a
-            border of no pixels of the map would be counted as if it were one.
+            own default applies. The page's copy passes zero.
 
     Returns:
         Path: Where the figure was written.

@@ -1,15 +1,4 @@
-"""Trains the Raman CNN and writes one run directory for prediction to load.
-
-The training flow is a function of a ``TrainConfig`` rather than module level code, so
-importing this module does not train anything and a second dataset, or the other
-architecture, is a different settings file rather than an edit. The command line entry
-point is ``main``, and its defaults come from the file it is pointed at, so what the help
-text offers and what a run reads cannot disagree.
-
-A run is also mirrored into MLflow when the tracking extra is installed and the config
-asks for it, which is a second, searchable copy of the same facts. The run directory is
-written either way and stays the record a prediction loads.
-"""
+"""The training flow and the command line entry point that starts a run."""
 
 import argparse
 import logging
@@ -53,13 +42,7 @@ logger = logging.getLogger("src.cnn.train")
 
 @dataclass
 class Fold:
-    """What one cross-validation fold produced: what it held out, its fit, and its score.
-
-    Held rather than written as it finishes, because the run reports a mean over the folds and
-    which fold's model the run directory keeps is not known until every fold has been scored.
-    A model is small beside the spectra it was fitted on, so holding them until then costs
-    little.
-    """
+    """What one cross-validation fold produced: what it held out, its fit and its score."""
 
     number: int
     test_index: np.ndarray
@@ -82,18 +65,11 @@ class Fold:
 def _seed_the_fold(seed):
     """Puts the generators a fold draws from into a state the run's seed decides.
 
-    The folds are fitted one after another, so the second fold's initial weights would
-    otherwise be drawn from wherever the first fold's training left the process: the run
-    would repeat only if every fold before it ended in the same state, which they do not,
-    since each ends itself on its own validation loss. Seeding immediately before the model
-    is built is what makes a fold a fit of the run's recipe rather than a continuation of the
-    fold before it.
+    Seeds torch's generator, and on a machine with CUDA its generators too, then sets the
+    deterministic convolution flags.
 
-    The draws that matter here are the network's initial weights, which come from torch's own
-    generator. The deterministic flags are set beside the seed because a convolution may pick
-    its reduction order at run time and return a slightly different sum for the same input:
-    asking for the reproducible kernels is what keeps a repeat of a run close to its first
-    result, though the arithmetic itself is not promised to be bit for bit the same.
+    Args:
+        seed (int): The state to put them in, the run's seed plus the fold's number.
     """
     torch.manual_seed(seed)
     if torch.cuda.is_available():
@@ -105,10 +81,20 @@ def _seed_the_fold(seed):
 def _score(model, spectra, labels, criterion, device):
     """A model's loss and accuracy over spectra it is not being trained on.
 
-    Both are pooled over the whole set rather than averaged over its batches, so the last
-    short batch counts for what it holds rather than for as much as a full one. The model is
-    left in evaluation mode, which is what the caller wants next whichever it is: dropout is
-    left out of these numbers, and the epoch loop says when it is training again.
+    Puts the model in evaluation mode and runs it under no_grad over the whole set, so both
+    numbers are pooled over the spectra rather than averaged over the batches, and leaves it in
+    evaluation mode.
+
+    Args:
+        model: The network to score.
+        spectra (torch.Tensor): The spectra to score, shaped (spectra, points, 1).
+        labels (torch.Tensor): The true integer class of each spectrum.
+        criterion: The loss, called on the logits and the labels.
+        device: The device the model is on and the spectra are moved to.
+
+    Returns:
+        tuple[float, float]: The loss over the whole set, and the share of spectra whose best
+        guess is right.
     """
     model.eval()
     with torch.no_grad():
@@ -123,25 +109,20 @@ def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, 
                train_index, test_index):
     """Fits one fold of the cross-validation and scores it on the spectra it held out.
 
-    Everything the fold is measured and fitted by is its own. Its class weights come off its own
-    augmented fit set, and its initial weights are drawn from a seed taken from the run's seed
-    and the fold's number, so the folds are that many independent fits of one recipe rather than
-    that many copies of a single fit.
+    Each fold draws its class weights from its own augmented fit set and its initial weights from
+    a seed taken from the run's seed and the fold's number.
 
     Args:
         cfg (TrainConfig): The settings the run reads.
-        number (int): Which fold this is, counted from zero. It goes into the seed, so it is part
-            of what makes the fold a different fit, and not part of anything a reader sees.
+        number (int): Which fold this is, counted from zero. It goes into the fold's seed.
         x_spectra (np.ndarray): Every screened spectrum, already standardised onto the shared
             axis, shaped (spectra, points, 1).
         y_data (np.ndarray): The class label of every spectrum.
-        substances (np.ndarray): The substance label of every spectrum. Two spectra of one
-            mineral measured at different laser wavelengths are the same class but sit on
-            different bands, so the linear-combination augmentation is kept within a substance.
+        substances (np.ndarray): The substance label of every spectrum. The linear-combination
+            augmentation is kept within a substance.
         encoder (LabelEncoder): Fitted on every class of the run.
         num_classes (int): How many classes the encoder was fitted on.
-        rng (np.random.Generator): The run's generator, drawn from here in fold order, so the
-            folds differ from one another and the run as a whole still repeats from one seed.
+        rng (np.random.Generator): The run's generator, drawn from here in fold order.
         train_index (np.ndarray): The spectra this fold is fitted on.
         test_index (np.ndarray): The spectra this fold holds out.
 
@@ -407,42 +388,15 @@ def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, 
 def train(cfg: TrainConfig) -> runs.RunManifest:
     """Runs one training job and returns the manifest written for it.
 
-    The folders the config names are read and screened to the spectra a run trains on, and every
-    one of them is put on the shared axis. The spectra are then dealt into ``cfg.folds`` folds
-    by ``stratified_folds``, and each fold in turn holds out its share of every class, sets aside
-    a slice of what is left for its fit to watch, augments the rest and is fitted on them. The
-    score the run reports is the mean over the folds with the spread beside it, and because every
-    spectrum is held out in exactly one fold that mean is measured over the whole screened set
-    rather than over one draw of it. Each fold ends itself when the loss on its own watched slice
-    stops improving, so ``cfg.epochs`` is a cap and not the schedule, and the spectra a fold holds
-    out play no part in how long it trains.
-
-    The run directory keeps the model of the fold whose score is nearest the mean the run
-    reports, so the number and the weights that travel together describe the same fit. It records
-    the input size and the wavenumber range, because a prediction has to reproduce both, and it
-    records the seed, the dataset digests, the versions the run used and the architecture of the
-    network it built, so the score it reports can be traced back to a run that can be repeated
-    and which network produced it does not have to be inferred from the run's name. It records a
-    score for every fold beside the mean, since folds that agree and folds that do not carry the
-    same mean. Alongside the accuracy it reports how often the true mineral was among the model's
-    three best guesses and how far its best guess stood ahead of the next one, and it re-scores
-    every fold's held-out spectra at each shift in ``cfg.sweep_shifts``, which is how far the
-    score has to travel along the axis before the model stops recognising the same mineral.
-
-    When ``cfg.track`` is set and MLflow is installed the same facts are mirrored to a tracked
-    run, whose id goes into the manifest; otherwise the run directory is written alone and
-    nothing is tracked. The tracked copy also holds facts the directory does not, because they
-    are wanted for reading a result rather than for loading a model: how each fold's split
-    balanced the classes, the class by class held-out scores and the confusion matrix over all
-    the folds pooled, the score at each swept shift, which spectra were held out, and how long the
-    fits took.
-
-    The network built is the one ``cfg.model`` names, from the settings in ``cfg.architecture``,
-    so a run which varies one of those settings is repeatable from its own record; a name no
-    builder has is refused before anything is read.
+    Screens the config's folders and puts every spectrum on the shared axis, deals them into
+    cfg.folds folds by stratified_folds, and fits each fold in turn on its own augmented split,
+    holding out its share of every class and ending each fit on its own watched loss rather than
+    at cfg.epochs. The run reports the mean over the folds, keeps the model of the fold nearest
+    that mean, records the input size, wavenumber range, seed, digests and architecture a
+    prediction needs, and mirrors the run into MLflow when cfg.track is set.
 
     Raises:
-        ValueError: ``cfg.model`` does not name a builder in ``src.cnn.model.MODELS``.
+        ValueError: cfg.model does not name a builder in src.cnn.model.MODELS.
     """
     if cfg.model not in MODELS:
         raise ValueError(
@@ -668,9 +622,11 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
 def parse_args(argv=None):
     """Reads the command line, taking every default from the settings file it names.
 
-    ``--config`` is read on its own first, because the file it names is where every other
-    default comes from. Two passes rather than one, since a default has to be known before
-    the argument that offers it can be defined.
+    Parses --config on its own first, since the file it names supplies every other default, then
+    builds the full parser around it.
+
+    Returns:
+        argparse.Namespace: The parsed arguments.
     """
     prefix = argparse.ArgumentParser(add_help=False)
     prefix.add_argument("--config", default=None)
@@ -823,12 +779,11 @@ def parse_args(argv=None):
 def main(argv=None):
     """Trains one run from the command line arguments.
 
-    The file ``--config`` names is the base, and the flags are overrides on it, so a
-    setting the command line does not offer is still read from the file rather than from a
-    value in this module.
+    Turns on the package logging, reads the config --config names, and calls train() on it with the
+    parsed flags applied as overrides.
 
-    This is an entry point, so it is where the package's logging is turned on: the
-    modules that report progress only log, and nothing configures a handler for them.
+    Returns:
+        runs.RunManifest: The manifest of the run that was written.
     """
     logs.configure()
     args = parse_args(argv)

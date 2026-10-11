@@ -9,21 +9,20 @@ def predict(run_path, path, x, y):
     """Classifies every pixel of a map using the model in a trained run.
 
     Args:
-        run_path (str | Path): A run directory written by training. Its manifest says
-            how long a spectrum to build and over what wavenumber range, so those
-            settings come from the model rather than from this file.
-        path (str): Directory holding the ``FullGrid[n](...)`` spectra.
+        run_path (str | Path): A run directory written by training, whose manifest gives the
+            spectrum length and the wavenumber range.
+        path (str): Directory holding the FullGrid[n](...) spectra.
         x (int): Number of rows in the grid.
         y (int): Number of columns in the grid.
 
     Returns:
-        tuple[np.ndarray, np.ndarray]: The most likely mineral per pixel, and the five
-            most likely with their probabilities.
+        tuple[np.ndarray, np.ndarray]: The most likely mineral per pixel, and the five most
+            likely with their probabilities.
 
     Raises:
-        FileNotFoundError: ``run_path`` is not a run directory.
-        ValueError: The run's model and manifest disagree, or the spectra do not cover
-            the range the model was trained on.
+        FileNotFoundError: run_path is not a run directory.
+        ValueError: The run's model and manifest disagree, or the spectra do not cover the
+            range the model was trained on.
     """
     run = runs.load_run(run_path)
     manifest = run.manifest
@@ -39,7 +38,6 @@ def predict(run_path, path, x, y):
     predicted_top5_map = []
 
     for l in range(length):
-        # standardise each row of pixels for prediction
         spectra_list = list(hsi_cube[l])
         x_new = standardise_data(
             spectra_list,
@@ -51,12 +49,10 @@ def predict(run_path, path, x, y):
             torch.as_tensor(x_new, dtype=torch.float32)
         )  # (width, num_classes)
 
-        # top prediction per pixel
         predicted_indices = np.argmax(predictions, axis=1)
         row_labels = le.inverse_transform(predicted_indices)
         predicted_labels_map.append(row_labels)
 
-        # top 5 predictions per pixel
         row_top5 = []
         for prob_vector in predictions:
             top5_indices = np.argsort(prob_vector)[::-1][:5]

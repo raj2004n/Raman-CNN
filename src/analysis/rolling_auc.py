@@ -1,10 +1,4 @@
-"""The areas under a spectrum over a sliding window, for every position of that window.
-
-This is the measurement the browser's Heatmap screen is built on, and the one place it is
-written down: a width in cm⁻¹ becomes a number of bands, and each position's area is one
-subtraction between two bands of a cumulative cube. The matplotlib figure that used to be
-drawn on top of it is retired, and its code is kept in ``legacy/``.
-"""
+"""The areas under a spectrum over a sliding window, for every position of that window."""
 
 import numpy as np
 
@@ -26,27 +20,25 @@ def query_rolling_auc(cumulative_cube, raman_shift, window_width_cm):
     Returns:
         tuple: The areas, shaped (rows, columns, bands - step); the wavenumber each
         window starts at; the wavenumber each ends at; and the number of bands the window
-        spans, which the screens keep to describe the window they are showing.
+        spans.
 
     Raises:
         ValueError: The window is wider than the spectral range, so no position of it
-            falls inside the data. The message gives both widths, since the caller's way
-            out is to ask for a smaller window.
+            falls inside the data. The message gives both widths.
     """
-    spectral_axis = np.asarray(raman_shift) # as array for future operations
+    spectral_axis = np.asarray(raman_shift)
     n = len(spectral_axis)
     mean_step = np.mean(np.diff(spectral_axis))
     idx_step = max(2, int(window_width_cm // mean_step)) # corresponds to window width in the units of index
 
     # corresponds to the number of available shifts
     n_bands = n - idx_step
-    if n_bands <= 0: # if <= 0 rolling window is too wide
+    if n_bands <= 0:
         raise ValueError(
             f"Window width {window_width_cm:.1f} cm⁻¹ exceeds the spectral range "
             f"({spectral_axis[-1] - spectral_axis[0]:.1f} cm⁻¹). Choose a smaller window."
         )
 
-    # get area under cruve by subtracting the cumulative values
     auc_cube = cumulative_cube[:, :, idx_step:] - cumulative_cube[:, :, :n_bands]
 
     band_starts = spectral_axis[:n_bands]

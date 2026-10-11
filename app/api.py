@@ -1,17 +1,4 @@
-"""The JSON routes the screens call.
-
-Everything the browser asks for that is not the page itself. A route here either
-reports something cheap enough to answer from what is already known, or starts a
-job and returns its identifier for the screen to poll. Nothing in this module
-reads a map file inside a request: the one read that happens is the load job's,
-and it happens in its own process.
-
-The request bodies are plain mappings rather than models built from a web
-framework's own validation layer. A load request is three fields and the messages
-worth showing for it come from the grid itself, which already says which pixel
-numbers are missing or repeated, so there is nothing for a second validator to
-add except a second way of saying it.
-"""
+"""The JSON routes the screens call."""
 
 from __future__ import annotations
 
@@ -41,15 +28,9 @@ FIGURE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.png$")
 def _publish(job: jobs.Job) -> None:
     """Makes a finished load job's read the current session, and remembers it.
 
-    Called from the job's watcher thread once the child has finished, so a load that
-    completes while nobody is looking still becomes the map the next request sees.
-
-    A map read from outside the map root is opened but not saved, because the list names
-    its maps by a path relative to the root and there is no such path for it.
-
-    The record carries the grid the map was read with, and the entry keeps it: the shape of
-    a directory cannot be worked out from the files in it, so a map opened from the list
-    would otherwise have to have its size typed in again.
+    Called from the job's watcher thread once the child has finished: it replaces the
+    session with the job's arrays and records the map's label, directory, rows and cols in
+    the saved list.
     """
     record = session.replace_with(job.directory / worker.ARRAYS_DIRNAME)
     saved_maps.remember(
@@ -64,15 +45,13 @@ def _grid_report(path: str, rows: int, cols: int) -> dict:
     """Checks a directory against a grid size without reading any file.
 
     Args:
-        path (str): The map directory, as typed. ``~`` is expanded.
+        path (str): The map directory, as typed. A leading tilde is expanded.
         rows, cols (int): The grid the files are expected to fill.
 
     Returns:
         dict: Whether the directory holds the grid, the count expected and the count
-        found, and the grid's own message when it does not. The message is passed
-        through as written: it names the pixel numbers that are missing or repeated and
-        any file that was skipped for having no number, which is more than a route
-        could say from the outside.
+        found, and the grid's own message when it does not; the message names the pixel
+        numbers that are missing or repeated and any file skipped for having no number.
     """
     expected = rows * cols
     try:
@@ -85,15 +64,13 @@ def _grid_report(path: str, rows: int, cols: int) -> dict:
 def _wavenumber_bounds(start, end) -> dict:
     """The two ends of a spectral range, either of which may be left out.
 
-    Both routes that take a range take it the same way: a blank end means the end of the
-    map's own range rather than a default number, and a pair that is the wrong way round
-    is refused here, before either route has done anything that costs.
+    A blank end becomes None, which each route reads as the end of the map's own range.
 
     Args:
         start, end: The bounds as they arrived, which may be None, blank or a string.
 
     Returns:
-        dict: ``start`` and ``end`` as floats, each None when it was left out.
+        dict: start and end as floats, each None when it was left out.
 
     Raises:
         HTTPException: A bound is not a number, or the range starts at or past its end.
@@ -130,9 +107,8 @@ def grid(
 def load_map(request: dict = Body(...)) -> dict:
     """Reads a map and makes it the session the screens work on.
 
-    The grid is checked before the job starts, so a directory that cannot be laid out
-    is refused here with the grid's own message and no process is started for it. The
-    read itself is the job, because it is the long part.
+    The grid is checked before the job starts, so a directory that cannot be laid out is
+    refused here with the grid's own message and no process is started for it.
     """
     try:
         path = str(request["path"]).strip()
@@ -164,8 +140,7 @@ def heatmap_frame(
 ) -> dict:
     """Draws one band of the loaded map, and the spectrum of one pixel.
 
-    Answered from the session in memory, so moving the position slider is a request
-    against arrays the server already holds and never a read of the map files.
+    Answered from the session in memory, never from the map files.
     """
     cube = session.load_cube()
     if cube is None:
@@ -186,10 +161,7 @@ def heatmap_frame(
 def derive(request: dict = Body(...)) -> dict:
     """Reads the loaded map again, with a pipeline and a range applied.
 
-    The heatmap's pipeline and range are the two things that change what the cube is
-    rather than how it is drawn, so changing either is the one control that costs a
-    read. The result replaces the session, which is what the screen's own warning says
-    it does.
+    The result replaces the session.
     """
     record = session.metadata()
     if record is None:
@@ -228,9 +200,8 @@ def derive(request: dict = Body(...)) -> dict:
 def unmix_settings() -> dict:
     """What a decomposition will run with, for the screen to show before it is run.
 
-    Served rather than written into the front end, so the values on the screen are the
-    ones the code will use: the settings are read from ``NmfConfig`` at the moment they
-    are asked for, and the pipeline is the same list of steps the job builds.
+    The settings are read from NmfConfig when asked for, and the pipeline is the same
+    list of steps the job builds.
     """
     return unmix.settings()
 
@@ -239,17 +210,10 @@ def unmix_settings() -> dict:
 def unmix_map(request: dict = Body(...)) -> dict:
     """Unmixes the loaded map, in a child process.
 
-    A decomposition runs to ten thousand iterations by default, so it is the one job the
-    design insists can be stopped. It runs in a child for that reason: scikit-learn's NMF
-    cannot be interrupted from inside, so the process boundary is the only place a cancel
-    can land.
-
-    The range here crops inside the run, which is not what the same control does on the
-    heatmap: there it replaces the loaded cube, and here it narrows what this one
-    decomposition is taken over and leaves the map the other screens hold alone.
-
-    Nothing is published when the job finishes. An unmixing is a result rather than a
-    state the map is in, so it does not become the session.
+    The child is what makes the job cancellable: scikit-learn's NMF cannot be interrupted
+    from inside, so the process boundary is the only place a cancel can land. The range
+    narrows what this one decomposition is taken over and leaves the loaded map alone, and
+    nothing is published when the job finishes.
     """
     record = session.metadata()
     if record is None:
@@ -291,8 +255,7 @@ def unmix_map(request: dict = Body(...)) -> dict:
 def list_runs() -> dict:
     """The trained runs on disk, newest first, and the directory they were looked for in.
 
-    Answered without loading a model: a run's facts come from its manifest file, so the
-    picker does not pay for the network weights of every run it lists.
+    A run's facts come from its manifest file, so no model is loaded.
     """
     return predictions.catalogue()
 
@@ -301,15 +264,10 @@ def list_runs() -> dict:
 def predict_map(request: dict = Body(...)) -> dict:
     """Predicts a mineral for every pixel of the loaded map, in a child process.
 
-    The model and the manifest it was trained with decide how the prediction is made, so
-    the run is the one thing this route takes: there is nothing to configure here that the
-    run does not already record. A run whose measured range does not cover what the model
-    was trained on is refused by ``predict`` itself, and that refusal is the job's own
-    result rather than an error, because the model would answer anyway.
-
-    The run is resolved to a path here rather than a name being looked up again in the
-    child: the child is a separate process that builds its own idea of where the
-    repository keeps things, so what it is given has to stand on its own.
+    The run is the one thing the route takes, and a run whose range does not cover what the
+    model was trained on is refused by predict as the job's own result rather than an error.
+    The run is resolved to a path here, because the child builds its own idea of where the
+    repository keeps things.
     """
     record = session.metadata()
     if record is None:
@@ -341,10 +299,8 @@ def predict_map(request: dict = Body(...)) -> dict:
 def predict_render(request: dict = Body(...)) -> dict:
     """Redraws the predicted map at another confidence threshold.
 
-    No model runs here. The predictions were computed by the job and are on disk, so the
-    threshold only decides which pixels are drawn as unknown, which is what lets the
-    slider be moved rather than answered once. The figure keeps the name the job gave it,
-    so a page that already knows the job's identifier asks for it the same way.
+    No model runs here: the threshold only decides which pixels are drawn as unknown. The
+    figure keeps the name the job gave it.
     """
     job = _finished_prediction()
     threshold = _threshold(request.get("threshold"))
@@ -363,14 +319,10 @@ def predict_render(request: dict = Body(...)) -> dict:
 def save(request: dict = Body(...)) -> dict:
     """Writes what a screen is showing to a file.
 
-    Two screens export. The heatmap is written from the state on screen, so the file
-    matches the picture rather than a re-run of the same settings. The prediction map is
-    drawn again from the job's own predictions at the threshold the slider is on, and
-    carries the title and the legend the command line's saved file carries, because a file
-    under ``outputs`` is read away from the screen that made it.
-
-    The unmixing figures are written by the job that produces them instead. There is
-    nothing to export until it has run, and what it wrote belongs to the page showing it.
+    Two screens export: the heatmap is written from the state on screen, and the prediction
+    map is drawn again from the job's own predictions at the slider's threshold, with the
+    title and legend the command line saves. The unmixing figures are written by the job
+    that produces them instead.
     """
     kind = request.get("kind")
     if kind == "heatmap":
@@ -381,13 +333,10 @@ def save(request: dict = Body(...)) -> dict:
 
 
 def _output_name(value) -> str:
-    """The file name to write under ``outputs``, from what the screen was given.
+    """The file name to write under outputs, from what the screen was given.
 
-    The screen offers the whole path the command line prints, so a value with the outputs
-    directory on its front is reduced to the name it ends in. Reducing it to the last
-    component is also what keeps a name from reaching anywhere else: a path that climbs
-    out of the directory arrives here as the name it was climbing towards, and under
-    ``outputs`` is where that name is written.
+    The value is reduced to its last path component, so a path that climbs out of the
+    directory arrives here as the name it was climbing towards.
 
     Raises:
         HTTPException: What arrived is not the name of a file this server draws.
@@ -451,9 +400,7 @@ def _threshold(value) -> float:
     """The confidence threshold, as the slider sends it.
 
     Raises:
-        HTTPException: It is not a number, or not a confidence: the threshold decides which
-            pixels are drawn as unknown, and a value outside (0, 1] would draw every pixel
-            one way or the other rather than deciding anything.
+        HTTPException: It is not a number, or not a confidence in (0, 1].
     """
     try:
         threshold = float(value)
@@ -470,8 +417,7 @@ def _threshold(value) -> float:
 def _finished_prediction() -> jobs.Job:
     """The prediction the screen is looking at, if there is one.
 
-    The predictions live with the job that computed them, and the runner holds one job at
-    a time, so the job it is holding is the one whose map is on screen.
+    The runner holds one job at a time, so the current job is the one whose map is on screen.
 
     Raises:
         HTTPException: No prediction has run, or the one that did is still going.
@@ -495,10 +441,8 @@ def read_session() -> dict:
 def list_saved_maps() -> dict:
     """The maps the interface has opened before, and the root their paths are relative to.
 
-    The root travels with the list because the screen shows it: the full path of a saved
-    map is the root and the entry's own path, and the paths in the file mean nothing
-    without it. The list is answered whether or not the root is there, since a list that
-    can still be read is worth showing when its maps have moved away.
+    The root travels with the list, since a saved map's full path is the root and the
+    entry's own path. The list is answered whether or not the root is there.
     """
     return {"root": str(data_root()), "entries": saved_maps.entries()}
 
@@ -506,9 +450,8 @@ def list_saved_maps() -> dict:
 def _saved_path(request: dict) -> str:
     """The path of the saved map a request names.
 
-    The screen sends back the path it was given, which is the list's own relative form,
-    so nothing is resolved here: the path is a key into the list, and a change is refused
-    when no entry has it.
+    The path is a key into the list rather than something resolved, and it is returned as it
+    arrived.
 
     Raises:
         HTTPException: The request names no map.
@@ -522,13 +465,12 @@ def _saved_path(request: dict) -> str:
 def _saved_change(change, *args) -> dict:
     """Runs a change to the saved list and answers with the list as it now stands.
 
-    Every change answers the whole list, so the screen redraws from one response rather
-    than asking again for what it has just changed.
+    Every change answers the whole list, so the screen redraws from one response.
 
     Raises:
-        HTTPException: The path names no saved map, or the directory it names is gone
-            (404); or the change was refused, which is a path climbed out of the root or a
-            name that is not a folder name (400).
+        HTTPException: The path names no saved map, or the directory it names is gone (404);
+            or the change was refused, which is a path climbed out of the root or a name that
+            is not a folder name (400).
     """
     try:
         entries = change(*args)
@@ -559,9 +501,7 @@ def rename_saved_path(request: dict = Body(...)) -> dict:
 def delete_saved_map(request: dict = Body(...)) -> dict:
     """Removes a saved map: the entry, and the directory it names.
 
-    The confirmation is the screen's, not a field here. By the time a request is sent the
-    answer is already the user's, and a flag carried alongside it would only be a second
-    copy of that decision to keep in step with the screen.
+    The confirmation is the screen's, not a field in the request.
     """
     return _saved_change(saved_maps.delete, _saved_path(request))
 
@@ -569,8 +509,7 @@ def delete_saved_map(request: dict = Body(...)) -> dict:
 def _map_root() -> Path:
     """The directory the maps are opened from, which the picker may not leave.
 
-    Refused rather than created when it is missing: the directory holds the user's own
-    maps, and under a bind mount Docker would create a missing one owned by root.
+    The root is refused rather than created when it is missing.
 
     Raises:
         HTTPException: The root is not there.
@@ -591,13 +530,9 @@ def _map_root() -> Path:
 def directories(path: str = Query("")) -> dict:
     """Lists the directories inside one directory, for the Data screen's picker.
 
-    A browser cannot name a path on the machine the server runs on, so the walk is
-    done here. Only directories are listed, because a map is a directory and no file
-    can be loaded as one, and dot directories are left out since a map is not hidden.
-
-    The walk is confined to the map root, and a blank path is the root itself. Every map
-    the picker can offer then has a path relative to the root, which is what lets a saved
-    map be renamed or deleted without reaching anything outside the user's own maps.
+    The walk is done here because a browser cannot name a path on the server, and it is
+    confined to the map root, where a blank path is the root itself. Only directories are
+    listed, and dot directories are left out.
     """
     root = _map_root()
     directory = (root / path.strip()).resolve() if path.strip() else root
@@ -638,10 +573,8 @@ def read_job(job_id: str) -> dict:
 def job_figure(job_id: str, name: str) -> FileResponse:
     """Sends one of a job's own figures to the browser.
 
-    A job's figures belong to that job and are read from its own directory, so a page
-    showing a finished run's panels asks for them by the identifier it was given and
-    nothing else can name them. The name is checked against the shape a figure has before
-    it reaches the filesystem, since it arrives from the browser.
+    The figure is read from the job's own directory, and the name is matched against
+    FIGURE_NAME before it reaches the filesystem.
     """
     job = jobs.get(job_id)
     if job is None:
@@ -657,10 +590,8 @@ def job_figure(job_id: str, name: str) -> FileResponse:
 def job_predictions(job_id: str) -> dict:
     """Sends a prediction job's per-pixel table to the browser.
 
-    Asked for once, when the job finishes, rather than with every move of the threshold
-    slider: the pointer reads the five most likely minerals of a pixel out of this table
-    many times a second, and a request per hover would be felt. The table is the job's
-    own file, so it is the same one a re-render reads.
+    The table is the job's own file, the same one a re-render reads, and it is asked for once
+    when the job finishes rather than on every move of the threshold slider.
     """
     job = jobs.get(job_id)
     if job is None:
