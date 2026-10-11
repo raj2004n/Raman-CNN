@@ -17,9 +17,11 @@ artifacts/
 outputs/
 
 # --- Maps (the user's own data) ---
-# The directory the interface opens maps from, and the one the compose file bind
+# The directory the interface opens maps from, and the one that the compose file bind
 # mounts at /data. It holds the user's spectra, so it is not part of the repository.
-data/
+# Anchored to the root: the bare name also matched the package's ``src/data/``, which
+# kept a source module out of the repository without anything saying so.
+/data/
 
 # --- Logs & Checkpoints ---
 logs/
