@@ -32,21 +32,30 @@ def CNN_Model(num_classes, input_size, cfg=None):
     epsilon=cfg.epsilon
     )
 
-    # one convolutional block per pair of filter count and kernel size, in order
+    # one convolutional block per entry of the four per-block sequences, in order
     x = inputs
-    for filters, kernel_size in zip(cfg.conv_filters, cfg.conv_kernel_sizes):
-        x = Conv1D(filters=filters, kernel_size=kernel_size, kernel_initializer=initializer)(x)
+    for filters, kernel_size, strides, padding in zip(
+        cfg.conv_filters, cfg.conv_kernel_sizes, cfg.strides, cfg.paddings
+    ):
+        x = Conv1D(
+            filters=filters,
+            kernel_size=kernel_size,
+            strides=strides,
+            padding=padding,
+            kernel_initializer=initializer,
+            use_bias=cfg.bias,
+        )(x)
         x = BatchNormalization()(x)
         x = LeakyReLU()(x)
         x = MaxPool1D(cfg.pool_size, cfg.pool_size)(x)
 
     x = Flatten()(x)
 
-    x = Dense(units=cfg.dense_units, activation='tanh', kernel_initializer=initializer)(x)
+    x = Dense(units=cfg.dense_units, activation='tanh', kernel_initializer=initializer, use_bias=cfg.bias)(x)
     x = BatchNormalization()(x)
     x = Dropout(rate = cfg.dropout)(x)
 
-    x = Dense(units=num_classes, kernel_initializer=initializer)(x)
+    x = Dense(units=num_classes, kernel_initializer=initializer, use_bias=cfg.bias)(x)
     x = BatchNormalization()(x)
     outputs = Softmax(dtype='float32')(x)
 
@@ -84,9 +93,17 @@ def CNN_Model_Liu(num_classes, input_size, cfg=None):
     )
 
     x = inputs
-    for filters, kernel_size in zip(cfg.conv_filters, cfg.conv_kernel_sizes):
-        x = Conv1D(filters=filters, kernel_size=kernel_size, kernel_initializer=initializer)(x)
-        x = BatchNormalization()(x)
+    for filters, kernel_size, strides, padding in zip(
+        cfg.conv_filters, cfg.conv_kernel_sizes, cfg.strides, cfg.paddings
+    ):
+        x = Conv1D(
+            filters=filters,
+            kernel_size=kernel_size,
+            strides=strides,
+            padding=padding,
+            kernel_initializer=initializer,
+            use_bias=cfg.bias,
+        )(x)
         x = LeakyReLU(negative_slope=cfg.negative_slope)(x)
         x = MaxPool1D(cfg.pool_size, cfg.pool_size)(x)
 
@@ -94,21 +111,17 @@ def CNN_Model_Liu(num_classes, input_size, cfg=None):
 
     # each dense layer is normalised before its non-linearity, so the tanh reads a centred
     # input of unit scale rather than whatever spread the kernel left behind
-    x = Dense(units=cfg.dense_units, kernel_initializer=initializer)(x)
-    x = BatchNormalization()(x)
+    x = Dense(units=cfg.dense_units, kernel_initializer=initializer, use_bias=cfg.bias)(x)
     x = Activation("tanh")(x)
 
-    # to enable Pooling(2,2) (a dense output has no axis for a pooling layer to read)
-    # the vector is given a trailing axis of one and pooled as a 1-D map
+    # reshape to enable pooling
     x = Reshape((cfg.dense_units, 1))(x)
     x = MaxPool1D(cfg.pool_size, cfg.pool_size)(x)
-    x = Flatten()(x)
 
+    x = Flatten()(x)
     x = Dropout(rate=cfg.dropout)(x)
 
-    x = Dense(units=num_classes, kernel_initializer=initializer)(x)
-    x = BatchNormalization()(x)
-    x = Activation("tanh")(x)
+    x = Dense(units=num_classes, kernel_initializer=initializer, use_bias=cfg.bias)(x)
     outputs = Softmax(dtype='float32')(x)
 
     model = Model(inputs=inputs, outputs=outputs, name="Raman_CNN_Liu")

@@ -114,6 +114,15 @@ class CnnConfig:
     the model, which is the point of the block existing, but any change to these numbers
     changes the parameter count and so the model that a training run produces.
 
+    ``conv_filters``, ``conv_kernel_sizes``, ``strides`` and ``paddings`` carry one entry
+    per convolutional block, so the four are the same length and a run whose file disagrees
+    is refused rather than built short. ``strides`` is the step the kernel takes along the
+    axis and ``paddings`` what Keras is given for the ends, either ``"valid"``, ``"same"``
+    or a number of points. ``bias`` reaches the bias term of every convolutional and dense
+    layer. The shipped values for all three are the framework's defaults, so the default
+    model is the one the earlier literal built; a non-default value changes the output
+    lengths and the parameter count.
+
     ``initializer_variance`` is a variance, and the initialiser is built with its
     square root as the standard deviation.
 
@@ -126,6 +135,9 @@ class CnnConfig:
 
     conv_filters: tuple[int, ...]
     conv_kernel_sizes: tuple[int, ...]
+    strides: tuple[int, ...]
+    bias: bool
+    paddings: tuple[str | int, ...]
     pool_size: int
     dense_units: int
     dropout: float
@@ -135,6 +147,25 @@ class CnnConfig:
     beta_1: float
     beta_2: float
     epsilon: float
+
+    def __post_init__(self):
+        """Refuse per-block settings that do not match the filter list.
+
+        The builders zip the four sequences together, and ``zip`` stops at the shortest,
+        so a list shorter than ``conv_filters`` would quietly build fewer blocks than the
+        run's record shows. Naming the lengths is what makes the file at fault findable.
+        """
+        lengths = {
+            "conv_filters": len(self.conv_filters),
+            "conv_kernel_sizes": len(self.conv_kernel_sizes),
+            "strides": len(self.strides),
+            "paddings": len(self.paddings),
+        }
+        if len(set(lengths.values())) > 1:
+            raise ValueError(
+                "the per-block architecture settings have to be the same length: "
+                + ", ".join(f"{name}={count}" for name, count in lengths.items())
+            )
 
 
 @dataclass(frozen=True)

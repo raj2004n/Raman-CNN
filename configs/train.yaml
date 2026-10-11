@@ -31,9 +31,15 @@ track: true
 # paper's alpha, which the paper leaves without a value, so it carries the 0.01 of Maas
 # et al., the reference the paper cites for the function. ``initializer_variance`` is a
 # variance, and the initialiser is built with its square root as the standard deviation.
+# ``strides``, ``bias`` and ``paddings`` repeat per convolutional block, except ``bias``,
+# which reaches every convolutional and dense layer; the three shipped values are the
+# framework's defaults.
 architecture:
   conv_filters: [16, 32, 64]
   conv_kernel_sizes: [21, 11, 5]
+  strides: [1, 1, 1]
+  bias: true
+  paddings: [valid, valid, valid]
   pool_size: 2
   dense_units: 2048
   dropout: 0.5
