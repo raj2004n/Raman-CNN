@@ -100,6 +100,41 @@ def test_the_screen_drops_spectra_that_end_high(tmp_path):
     assert [rruff.mineral(header) for header in kept_headers] == ["Quartz"]
 
 
+def test_the_class_size_prune_keeps_a_mineral_at_the_threshold(tmp_path):
+    """The count is per mineral, and the threshold itself is kept rather than dropped."""
+    names = ["Quartz, SiO2", "Quartz, SiO2", "Calcite, CaCO3", "Pyrite, FeS2"]
+    paths = [_write_export(tmp_path / f"{i}.txt", name) for i, name in enumerate(names)]
+    spectra, headers = zip(*(rruff.read_export(path) for path in paths))
+
+    kept_spectra, kept_headers = rruff.prune_small_classes(spectra, headers, min_samples=2)
+
+    assert [rruff.mineral(header) for header in kept_headers] == ["Quartz", "Quartz"]
+    assert len(kept_spectra) == 2
+
+
+def test_the_class_size_prune_leaves_the_order_of_the_kept_spectra(tmp_path):
+    """The kept list keeps the archive's order, so the split draws from the same sequence."""
+    names = ["Calcite, CaCO3", "Quartz, SiO2", "Quartz, SiO2", "Calcite, CaCO3", "Pyrite, FeS2"]
+    paths = [_write_export(tmp_path / f"{i}.txt", name) for i, name in enumerate(names)]
+    spectra, headers = zip(*(rruff.read_export(path) for path in paths))
+
+    _, kept_headers = rruff.prune_small_classes(spectra, headers, min_samples=2)
+
+    assert [rruff.mineral(header) for header in kept_headers] == [
+        "Calcite", "Quartz", "Quartz", "Calcite",
+    ]
+
+
+def test_every_mineral_is_dropped_when_none_reaches_the_threshold(tmp_path):
+    """A set smaller than the threshold empties rather than keeping the largest class."""
+    paths = [_write_export(tmp_path / f"{i}.txt", "Quartz, SiO2") for i in range(2)]
+    spectra, headers = zip(*(rruff.read_export(path) for path in paths))
+
+    kept_spectra, kept_headers = rruff.prune_small_classes(spectra, headers, min_samples=8)
+
+    assert (kept_spectra, kept_headers) == ([], [])
+
+
 def test_the_archive_keeps_only_the_names_every_folder_shares(tmp_path):
     """A mineral only one folder holds would carry that folder's weight, not the mineral's."""
     for folder, names in (

@@ -179,3 +179,46 @@ def select_for_training(spectra, headers, unconfirmed_status, max_wavenumber):
         len(kept_spectra), len(spectra),
     )
     return kept_spectra, kept_headers
+
+
+def prune_small_classes(spectra, headers, min_samples):
+    """Drop every mineral the archive holds fewer than ``min_samples`` spectra of.
+
+    A mineral with a handful of spectra carries too little to learn a shape from, and the
+    split holds out one spectrum of every class, so a class of two or three would lose a
+    third of itself to the test set and its score would swing on one measurement. Dropping
+    the class rather than repeating its spectra keeps every spectrum the model sees a
+    measurement that was actually taken.
+
+    The count is of the spectra in the set handed here, which is already the set the axis
+    will be built for, so the classes kept are the ones the run can actually train.
+
+    Args:
+        spectra (Sequence): The spectra to screen, paired with ``headers``.
+        headers (Sequence[dict]): The header of each spectrum.
+        min_samples (int): The fewest spectra a mineral may have and still be kept.
+
+    Returns:
+        tuple[list, list[dict]]: The kept spectra and their headers, in the order given.
+    """
+    counts = {}
+    for header in headers:
+        name = mineral(header)
+        counts[name] = counts.get(name, 0) + 1
+
+    kept_spectra, kept_headers = [], []
+    for spectrum, header in zip(spectra, headers):
+        if counts[mineral(header)] < min_samples:
+            continue
+        kept_spectra.append(spectrum)
+        kept_headers.append(header)
+
+    dropped = sorted(name for name, count in counts.items() if count < min_samples)
+    logger.info(
+        "Kept %s of %s spectra over %s minerals after the class-size prune; dropped %s "
+        "minerals with fewer than %s spectra",
+        len(kept_spectra), len(spectra), len(counts) - len(dropped), len(dropped), min_samples,
+    )
+    if dropped:
+        logger.info("Dropped: %s", ", ".join(dropped))
+    return kept_spectra, kept_headers

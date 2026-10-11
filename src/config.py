@@ -184,11 +184,13 @@ class TrainConfig:
     the RAW pair of a folder keeps each measurement in the set once.
 
     ``input_size``, ``x_min`` and ``x_max`` are the shared axis every spectrum is
-    resampled onto before the model reads it. The shipped values are the axis the archive
-    needs: the lowest wavenumber any kept spectrum reaches, up to the highest, stepped by
-    0.200 cm-1. A run records them, because a prediction has to rebuild the same axis.
-    ``max_wavenumber`` drops the few spectra that end on overtone bands far above the
-    rest, which would otherwise stretch that axis for every spectrum.
+    resampled onto before the model reads it. The shipped values are the axis the paper
+    trains on: one point per cm-1 from 200 to 1600, cut to the 1392 points that fit the
+    network's downsampling. A run records them, because a prediction has to rebuild the
+    same axis. ``max_wavenumber`` drops the few spectra that end on overtone bands far
+    above the rest, which would otherwise stretch that axis for every spectrum, and
+    ``min_class_samples`` drops the minerals too few spectra are identified as, which
+    would otherwise carry a class the model cannot learn and a score that swings on it.
 
     ``epochs`` is the whole training schedule: the fit runs it in full and nothing
     reads a held-out loss to stop early, so the test spectra score the finished model
@@ -224,6 +226,7 @@ class TrainConfig:
     file_pattern: str
     unconfirmed_status: str
     max_wavenumber: float
+    min_class_samples: int
     input_size: int
     x_min: float
     x_max: float

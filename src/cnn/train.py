@@ -27,7 +27,7 @@ from src.cnn import runs, tracking
 from src.cnn.cnn_preprocessing import build_augmented_dataset, leave_one_out_split, standardise_data
 from src.cnn.evaluate import EpochTimer, class_scores, show_results
 from src.cnn.model import MODELS
-from src.data.rruff import load_archive, mineral, select_for_training, substance
+from src.data.rruff import load_archive, mineral, prune_small_classes, select_for_training, substance
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +95,7 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         spectra_list, headers = select_for_training(
             spectra_list, headers, cfg.unconfirmed_status, cfg.max_wavenumber
         )
+        spectra_list, headers = prune_small_classes(spectra_list, headers, cfg.min_class_samples)
 
         y_data = [mineral(header) for header in headers]
         substances = [substance(header) for header in headers]

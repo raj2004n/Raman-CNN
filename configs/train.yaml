@@ -12,10 +12,13 @@ folders:
 file_pattern: "*Raman_Data_RAW*.txt"
 unconfirmed_status: "The identification of this mineral is not yet confirmed"
 max_wavenumber: 1600.0
+min_class_samples: 8
 
-input_size: 7722
-x_min: 26.288
-x_max: 1570.488
+# One point per cm-1 from 200 to 1600 is 1401 points; the axis is cut to the 1392 that is a
+# multiple of 16, so the network's three pools halve it evenly.
+input_size: 1392
+x_min: 200.0
+x_max: 1591.0
 
 epochs: 50
 n_shift: 1

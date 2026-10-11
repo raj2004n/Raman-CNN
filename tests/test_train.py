@@ -152,10 +152,13 @@ def training(monkeypatch):
 
     def fake_archive(root, folders, pattern):
         recorded["archive"] = {"root": root, "folders": folders, "pattern": pattern}
-        spectra = [rp.Spectrum(np.linspace(0, 1, 50) + i, np.linspace(100, 900, 50)) for i in range(4)]
+        # Eight of each mineral, which is the fewest the class-size prune in the shipped
+        # config keeps: a smaller fixture would have both classes dropped before the split
+        # and nothing left to train on.
+        spectra = [rp.Spectrum(np.linspace(0, 1, 50) + i, np.linspace(100, 900, 50)) for i in range(16)]
         headers = [
             {"NAMES": name, "RAMAN WAVELENGTH": "532"}
-            for name in ("quartz", "calcite", "quartz", "calcite")
+            for name in ("quartz", "calcite") * 8
         ]
         return spectra, headers
 
@@ -299,9 +302,8 @@ def test_the_augmentation_is_grouped_by_substance(training):
     train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     substances = training["augment"]["substances"]
-    assert substances == ["quartz @ 532 nm", "calcite @ 532 nm"], (
-        "the two spectra held out leave one of each mineral in training"
-    )
+    assert set(substances) == {"quartz @ 532 nm", "calcite @ 532 nm"}
+    assert len(substances) == 14, "the two spectra held out leave seven of each mineral in training"
 
 
 def test_the_fit_is_not_given_a_held_out_set_to_stop_on(training):
@@ -427,8 +429,8 @@ def test_the_run_logs_the_split_sizes_and_the_class_balance(training):
     train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     logged = training["tracked"].logged
-    assert logged["counts"] == {"n_train": 2, "n_test": 2, "n_augmented": 2}, (
-        "one spectrum per class is held out of the four-fixture"
+    assert logged["counts"] == {"n_train": 14, "n_test": 2, "n_augmented": 14}, (
+        "one spectrum per class is held out of the sixteen-spectrum fixture"
     )
     assert set(logged["class_balance"]) == {"calcite", "quartz"}
     assert all(entry["weight"] > 0 for entry in logged["class_balance"].values())

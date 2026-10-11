@@ -50,7 +50,9 @@ def test_the_shipped_files_hold_the_values_the_framework_runs_with():
     """The numbers a run is documented with are in the files, not in the module."""
     assert config.TRAIN_CONFIG.dataset == "~/Desktop/raman_data"
     assert config.TRAIN_CONFIG.folders == ("excellent_unoriented", "fair_unoriented")
-    assert config.TRAIN_CONFIG.input_size == 7722
+    assert config.TRAIN_CONFIG.input_size == 1392
+    assert (config.TRAIN_CONFIG.x_min, config.TRAIN_CONFIG.x_max) == (200.0, 1591.0)
+    assert config.TRAIN_CONFIG.min_class_samples == 8
     assert config.TRAIN_CONFIG.epochs == 50
     assert config.TRAIN_CONFIG.model == "liu"
     assert config.NMF_CONFIG.max_iter == 10000
