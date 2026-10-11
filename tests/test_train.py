@@ -74,7 +74,7 @@ def test_the_command_line_can_over_rule_every_default():
          "--input-size", "1200", "--x-min", "100", "--x-max", "900",
          "--epochs", "5", "--n-shift", "0", "--n-noise", "0",
          "--shift-samples", "4", "--noise-fraction", "0.05", "--seed", "4",
-         "--model", "legacy", "--negative-slope", "0.3", "--name", "trial", "--no-track"]
+         "--model", "liu", "--negative-slope", "0.3", "--name", "trial", "--no-track"]
     )
 
     assert args.dataset == OTHER_DATASET
@@ -84,7 +84,7 @@ def test_the_command_line_can_over_rule_every_default():
     assert (args.n_shift, args.n_noise) == (0, 0)
     assert (args.shift_samples, args.noise_fraction) == (4, 0.05)
     assert args.seed == 4
-    assert args.model == "legacy"
+    assert args.model == "liu"
     assert args.negative_slope == 0.3
     assert args.name == "trial"
     assert args.track is False
@@ -471,16 +471,18 @@ def test_the_config_decides_whether_a_run_is_tracked(training):
     assert training["tracking"]["enabled"] is False
 
 
-def test_the_config_picks_which_architecture_is_built(training):
-    """Same data, same seed, two networks: the name in the config is what chooses."""
+def test_the_config_names_the_architecture_that_is_built(training):
+    """The name in the config reaches the builder and the run's record.
+
+    There is one builder to choose from now, so this no longer tells two networks apart. It
+    still matters that the name is carried through rather than assumed: a recorded run is read
+    back by the architecture it names, and a name the flow dropped would leave the record
+    claiming nothing about what was trained.
+    """
     train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     assert TRAIN_CONFIG.model == "liu", "the paper's network stays the default"
     assert training["model_args"]["model"] == "liu"
-
-    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", model="legacy"))
-
-    assert training["model_args"]["model"] == "legacy"
 
 
 def test_an_architecture_that_is_not_built_is_refused_before_the_data_is_read(training):

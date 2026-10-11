@@ -312,8 +312,7 @@ def parse_args(argv=None):
         "--model",
         choices=sorted(MODELS),
         default=base.model,
-        help="architecture to build: 'liu' for the network drawn in the paper, 'legacy' for "
-             "the earlier one.",
+        help="architecture to build: 'liu' for the network drawn in the paper.",
     )
     parser.add_argument(
         "--negative-slope",

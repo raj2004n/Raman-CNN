@@ -20,6 +20,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RETIRED = {
     "CNN_Model1": "src/cnn/model.py",
     "CNN_Model2": "src/cnn/model.py",
+    # The builder this project trained before the paper's. The paper adopts Liu et al.'s
+    # network with one stated change, the removal of its batch normalisations, so the
+    # normalised builder is the one that had to go for ``build_cnn`` to be the only one.
+    "CNN_Model": "src/cnn/model.py",
     "DataGenerator": "src/cnn/cnn_preprocessing.py",
     "plot_standardised_comparison": "src/cnn/cnn_preprocessing.py",
     "get_area_under_hsi_cube": "src/data/loader.py",

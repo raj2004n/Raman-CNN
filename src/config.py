@@ -128,9 +128,7 @@ class CnnConfig:
 
     ``negative_slope`` is the gradient on the negative half of the LeakyReLU. The paper
     writes it as alpha and gives it no value, so the shipped value is the 0.01 of Maas
-    et al., the reference the paper cites for the function. Only the paper's model reads
-    it: the earlier model leaves its slope at the framework's default, and moving that
-    one to this value would change a network whose runs are already recorded.
+    et al., the reference the paper cites for the function.
     """
 
     conv_filters: tuple[int, ...]
@@ -205,10 +203,10 @@ class TrainConfig:
     repeatable from the config alone. It is a fixed number rather than None, because a
     training run with no seed cannot be replayed and the record of it would say nothing.
 
-    ``model`` names the architecture to build, as ``src/cnn/model.py`` names it: ``"liu"``
-    for the network drawn in the paper, ``"legacy"`` for the earlier one. Both are built
-    from ``architecture`` and take the same arguments, so this name is all that differs
-    between two runs over the same data, seed and architecture.
+    ``model`` names the architecture to build, under the keys of ``MODELS`` in
+    ``src/cnn/model.py``: ``"liu"`` for the network drawn in the paper, the one builder left.
+    The name stays a setting rather than becoming a constant because every recorded run names
+    the architecture it was built from, and those records have to resolve.
 
     ``architecture`` is the ``CnnConfig`` the named builder reads. It is a field rather
     than a constant inside the training flow so that a run which varies one of its
