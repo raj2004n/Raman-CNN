@@ -54,6 +54,13 @@ def test_the_shipped_files_hold_the_values_the_framework_runs_with():
     assert (config.TRAIN_CONFIG.x_min, config.TRAIN_CONFIG.x_max) == (200.0, 1591.0)
     assert config.TRAIN_CONFIG.min_class_samples == 8
     assert config.TRAIN_CONFIG.epochs == 50
+    assert (
+        config.TRAIN_CONFIG.validation_fraction,
+        config.TRAIN_CONFIG.lr_drop_factor,
+        config.TRAIN_CONFIG.lr_patience,
+        config.TRAIN_CONFIG.early_stop_patience,
+        config.TRAIN_CONFIG.min_delta,
+    ) == (0.2, 0.7, 3, 5, 0.0), "the paper's schedule and stop, plus the share it leaves unstated"
     assert config.TRAIN_CONFIG.model == "liu"
     assert (
         config.TRAIN_CONFIG.n_shift,

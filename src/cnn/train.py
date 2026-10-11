@@ -24,8 +24,13 @@ from sklearn.utils.class_weight import compute_class_weight
 from src import logs
 from src.config import TrainConfig, load_train
 from src.cnn import runs, tracking
-from src.cnn.cnn_preprocessing import build_augmented_dataset, leave_one_out_split, standardise_data
-from src.cnn.evaluate import EpochTimer, class_scores, show_results
+from src.cnn.cnn_preprocessing import (
+    build_augmented_dataset,
+    leave_one_out_split,
+    standardise_data,
+    validation_split,
+)
+from src.cnn.evaluate import EpochTimer, class_scores, held_out_callbacks, show_results
 from src.cnn.model import MODELS
 from src.data.rruff import load_archive, mineral, prune_small_classes, select_for_training, substance
 
@@ -36,16 +41,19 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     """Runs one training job and returns the manifest written for it.
 
     The two folders the config names are read and screened to the spectra a run trains
-    on. One spectrum is then held out per class by ``leave_one_out_split``, the rest are
-    standardised onto ``cfg.input_size`` points between ``cfg.x_min`` and ``cfg.x_max``,
-    and the training half is augmented before fitting. The fit runs ``cfg.epochs`` epochs
-    in full, with nothing held back to stop it early, and the test spectra are read only
-    after it to score the finished model. The run directory records the input size and the
-    wavenumber range, because a prediction has to reproduce both, and it records the seed,
-    the dataset digests, the versions the run used and the architecture of the network it
-    built, so the accuracy it reports can be traced back to a run that can be repeated and
-    which network produced it does not have to be inferred from the run's name. When
-    ``cfg.track`` is set and MLflow is installed the same facts are mirrored to a tracked
+    on. One spectrum is then held out per class by ``leave_one_out_split`` to score the
+    finished model, and a slice of what remains is set aside by ``validation_split`` for the
+    fit to watch. The rest are standardised onto ``cfg.input_size`` points between
+    ``cfg.x_min`` and ``cfg.x_max``, and the half that fits are augmented before fitting. The
+    fit runs for ``cfg.epochs`` at most, ending earlier when the loss on the watched slice
+    stops improving, and the test spectra are read only after it to score the finished model.
+    The slice comes out of the training half and the test spectra never enter the fit, so the
+    reported score does not decide how long the model trains. The run directory records the
+    input size and the wavenumber range, because a prediction has to reproduce both, and it
+    records the seed, the dataset digests, the versions the run used and the architecture of
+    the network it built, so the accuracy it reports can be traced back to a run that can be
+    repeated and which network produced it does not have to be inferred from the run's name.
+    When ``cfg.track`` is set and MLflow is installed the same facts are mirrored to a tracked
     run, whose id goes into the manifest; otherwise the run directory is written alone and
     nothing is tracked. The tracked copy also holds facts the directory does not, because
     they are wanted for reading a result rather than for loading a model: how the split
@@ -114,7 +122,30 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         y_train_labels = y_data[train_index]
         y_test_labels = y_data[test_index]
 
+        # The fit watches a slice of its own training half, taken before the augmentation:
+        # a copy of a spectrum is not an independent measurement of it, so holding copies of
+        # one spectrum out while fitting on the others would leave the fit watching what it is
+        # training on. The spectra the run is scored on are drawn here too and read only after
+        # the fit, so the reported score still plays no part in how long it trains.
+        fit_index, validation_index = validation_split(
+            y_train_labels, rng, cfg.validation_fraction
+        )
+
+        # The watched slice's labels as integers. A slice of nothing comes back with a count
+        # of zero and the label encoder has nothing to name, so the counts are zeroed here
+        # rather than handed an empty array it would return untyped.
+        validation_integers = (
+            le.transform(y_train_labels[validation_index]) if len(validation_index)
+            else np.zeros(0, dtype=int)
+        )
+
+        # With no spectrum to watch there is no validation loss either, so the fit is handed
+        # neither the data nor the monitors that read it and runs its epoch cap in full. That
+        # is the one case where ``cfg.epochs`` is the schedule rather than a cap.
+        watched = len(validation_index) > 0
+
         y_test = to_categorical(le.transform(y_test_labels), num_classes)
+        y_fit_labels = y_train_labels[fit_index]
 
         spectra_train = [spectra_list[i] for i in train_index]
         spectra_test = [spectra_list[i] for i in test_index]
@@ -123,10 +154,15 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         x_train = standardise_data(spectra_train, cfg.input_size, cfg.x_min, cfg.x_max)
         x_test = standardise_data(spectra_test, cfg.input_size, cfg.x_min, cfg.x_max)
 
+        # The slice is cut out of the standardised training half rather than standardised on
+        # its own, so it carries the same axis and the same scale as what the fit trains on.
+        x_fit = x_train[fit_index]
+        x_validation = x_train[validation_index]
+
         x_all, y_all_labels = build_augmented_dataset(
-            x_train,
-            y_train_labels,
-            np.array(substances)[train_index],
+            x_fit,
+            y_fit_labels,
+            np.array(substances)[train_index][fit_index],
             n_shift=cfg.n_shift,
             n_noise=cfg.n_noise,
             n_amplitude=cfg.n_amplitude,
@@ -160,12 +196,18 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         # How the split balanced the classes, and how much data each class brought to the
         # fit. The weights are computed here rather than read from the config, so two runs
         # over different tiers can share every setting and still train differently; the
-        # counts and the weights travel with the run so that difference is readable.
+        # counts and the weights travel with the run so that difference is readable. The
+        # weights are read off the augmented fit set, so the slice the fit watches carries no
+        # weight of its own: it is never trained on.
         train_counts = np.bincount(le.transform(y_train_labels), minlength=num_classes)
+        fit_counts = np.bincount(le.transform(y_fit_labels), minlength=num_classes)
+        validation_counts = np.bincount(validation_integers, minlength=num_classes)
         augmented_counts = np.bincount(y_all_integers, minlength=num_classes)
         class_balance = {
             str(label): {
                 "train_count": int(train_counts[index]),
+                "fit_count": int(fit_counts[index]),
+                "validation_count": int(validation_counts[index]),
                 "augmented_count": int(augmented_counts[index]),
                 "weight": float(class_weight_dict[index]),
             }
@@ -173,29 +215,52 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         }
         counts = {
             "n_train": len(train_index),
+            "n_fit": len(fit_index),
+            "n_validation": len(validation_index),
             "n_test": len(test_index),
             "n_augmented": int(len(x_all)),
         }
 
-        # A fixed number of epochs and no held-out set to stop on: stopping where a validation
-        # loss flattened would let the spectra the accuracy is reported on decide how long the
-        # model trained, so the schedule is the same for every run instead. The timer is the
-        # one callback, and it only measures: nothing here reads a held-out loss.
+        # The fit is stopped by the loss on the slice it watches, and it keeps the weights of
+        # the best epoch on that slice, so how long it ran is a fact of this run and not of
+        # its config: ``cfg.epochs`` is only the cap.
         timer = EpochTimer()
+        callbacks = [timer]
+        fit_kwargs = {}
+        if watched:
+            callbacks.extend(held_out_callbacks(cfg))
+            fit_kwargs["validation_data"] = (
+                x_validation, to_categorical(validation_integers, num_classes),
+            )
+        else:
+            logger.info("No class can spare a spectrum, so the fit is given nothing to watch")
+
         started = time.monotonic()
         history = model.fit(
             x_all, y_all,
             epochs=cfg.epochs,
             class_weight=class_weight_dict,
-            callbacks=[timer],
+            callbacks=callbacks,
+            **fit_kwargs,
             )
         train_seconds = time.monotonic() - started
 
         # What the fitted model scores on the spectra that were held out. This is the
         # number a report quotes, so it is measured here and written into the run's own
-        # record, where it stays attached to the seed and the data that produced it.
+        # record, where it stays attached to the seed and the data that produced it. How many
+        # epochs the fit took, and which of them it kept, are read off the history and sit
+        # beside the score, since neither can be recovered from the config afterwards.
+        epochs_run = len(history.history["loss"])
+        best_epoch = int(np.argmin(history.history["val_loss"])) if watched else None
+        logger.info("Fit ran %s epochs, best validation loss at %s", epochs_run, best_epoch)
+
         test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=0)
-        metrics = {"test_loss": float(test_loss), "test_accuracy": float(test_accuracy)}
+        metrics = {
+            "test_loss": float(test_loss),
+            "test_accuracy": float(test_accuracy),
+            "epochs_run": epochs_run,
+            "best_epoch": best_epoch,
+        }
         logger.info("Held-out accuracy: %.4f over %s spectra", test_accuracy, len(y_test))
 
         # The accuracy above is one number averaged over every class, so the class by class
@@ -294,7 +359,42 @@ def parse_args(argv=None):
     )
     parser.add_argument("--x-min", type=float, default=base.x_min, help="low end of the axis, in cm-1.")
     parser.add_argument("--x-max", type=float, default=base.x_max, help="high end of the axis, in cm-1.")
-    parser.add_argument("--epochs", type=int, default=base.epochs, help="epochs to train for, in full.")
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=base.epochs,
+        help="most epochs the fit may run; the validation loss ends it sooner.",
+    )
+    parser.add_argument(
+        "--validation-fraction",
+        type=float,
+        default=base.validation_fraction,
+        help="share of the training half the fit watches, drawn class by class.",
+    )
+    parser.add_argument(
+        "--lr-drop-factor",
+        type=float,
+        default=base.lr_drop_factor,
+        help="factor the learning rate is multiplied by when the watched loss plateaus.",
+    )
+    parser.add_argument(
+        "--lr-patience",
+        type=int,
+        default=base.lr_patience,
+        help="epochs with no improvement in the watched loss before the rate drops.",
+    )
+    parser.add_argument(
+        "--early-stop-patience",
+        type=int,
+        default=base.early_stop_patience,
+        help="epochs with no improvement in the watched loss before the fit stops.",
+    )
+    parser.add_argument(
+        "--min-delta",
+        type=float,
+        default=base.min_delta,
+        help="fall in the watched loss that counts as an improvement; 0 requires any fall.",
+    )
     parser.add_argument("--n-shift", type=int, default=base.n_shift, help="shift augmentations per spectrum.")
     parser.add_argument("--n-noise", type=int, default=base.n_noise, help="proportional-noise augmentations per spectrum.")
     parser.add_argument("--n-amplitude", type=int, default=base.n_amplitude, help="background augmentations per spectrum.")
@@ -379,6 +479,11 @@ def main(argv=None):
         x_min=args.x_min,
         x_max=args.x_max,
         epochs=args.epochs,
+        validation_fraction=args.validation_fraction,
+        lr_drop_factor=args.lr_drop_factor,
+        lr_patience=args.lr_patience,
+        early_stop_patience=args.early_stop_patience,
+        min_delta=args.min_delta,
         n_shift=args.n_shift,
         n_noise=args.n_noise,
         n_amplitude=args.n_amplitude,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import types
 from contextlib import contextmanager
 from dataclasses import replace
 
@@ -56,6 +57,11 @@ def test_the_command_line_defaults_are_the_config_defaults():
     assert args.x_min == TRAIN_CONFIG.x_min
     assert args.x_max == TRAIN_CONFIG.x_max
     assert args.epochs == TRAIN_CONFIG.epochs
+    assert args.validation_fraction == TRAIN_CONFIG.validation_fraction
+    assert args.lr_drop_factor == TRAIN_CONFIG.lr_drop_factor
+    assert args.lr_patience == TRAIN_CONFIG.lr_patience
+    assert args.early_stop_patience == TRAIN_CONFIG.early_stop_patience
+    assert args.min_delta == TRAIN_CONFIG.min_delta
     assert args.n_shift == TRAIN_CONFIG.n_shift
     assert args.n_noise == TRAIN_CONFIG.n_noise
     assert args.shift_samples == TRAIN_CONFIG.shift_samples
@@ -72,7 +78,9 @@ def test_the_command_line_can_over_rule_every_default():
     args = train_module.parse_args(
         ["--dataset", OTHER_DATASET, "--folders", "fair_unoriented",
          "--input-size", "1200", "--x-min", "100", "--x-max", "900",
-         "--epochs", "5", "--n-shift", "0", "--n-noise", "0",
+         "--epochs", "5", "--validation-fraction", "0.3", "--lr-drop-factor", "0.6",
+         "--lr-patience", "4", "--early-stop-patience", "8", "--min-delta", "0.01",
+         "--n-shift", "0", "--n-noise", "0",
          "--shift-samples", "4", "--noise-fraction", "0.05", "--seed", "4",
          "--model", "liu", "--negative-slope", "0.3", "--name", "trial", "--no-track"]
     )
@@ -81,6 +89,9 @@ def test_the_command_line_can_over_rule_every_default():
     assert args.folders == ["fair_unoriented"]
     assert (args.input_size, args.x_min, args.x_max) == (1200, 100.0, 900.0)
     assert args.epochs == 5
+    assert args.validation_fraction == 0.3
+    assert (args.lr_drop_factor, args.lr_patience) == (0.6, 4)
+    assert (args.early_stop_patience, args.min_delta) == (8, 0.01)
     assert (args.n_shift, args.n_noise) == (0, 0)
     assert (args.shift_samples, args.noise_fraction) == (4, 0.05)
     assert args.seed == 4
@@ -119,7 +130,12 @@ class _FakeModel:
 
     def fit(self, x, y, **kwargs):
         self.fitted = {"x": x, "y": y, **kwargs}
-        return "history"
+        # Keras writes a validation curve only when the fit was handed a set to watch, so the
+        # stand-in does the same: the run reads the two epoch counts off this history.
+        history = {"loss": [1.0, 0.5]}
+        if "validation_data" in kwargs:
+            history["val_loss"] = [1.2, 0.6]
+        return types.SimpleNamespace(history=history)
 
     def evaluate(self, x, y, **kwargs):
         self.scored.append({"x": x, "y": y, **kwargs})
@@ -299,27 +315,67 @@ def test_a_run_takes_its_dataset_and_axis_from_the_config(training):
 
 
 def test_the_augmentation_is_grouped_by_substance(training):
-    """Every spectrum of a mineral at one wavelength is a substance the mixtures are drawn from."""
+    """Every spectrum of a mineral at one wavelength is a substance the mixtures are drawn from.
+
+    The mixtures are drawn from the fit half alone, so the two spectra the fit watches are not
+    among them: a copy of a watched spectrum would leak it into what the fit trains on.
+    """
     train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     substances = training["augment"]["substances"]
     assert set(substances) == {"quartz @ 532 nm", "calcite @ 532 nm"}
-    assert len(substances) == 14, "the two spectra held out leave seven of each mineral in training"
+    assert len(substances) == 12, (
+        "the two spectra held out per class and the two watched leave six of each mineral to fit"
+    )
 
 
-def test_the_fit_is_not_given_a_held_out_set_to_stop_on(training):
-    """The schedule is the config's epoch count, read in full: the test spectra only score.
+def test_the_fit_watches_a_slice_of_the_training_half(training):
+    """The monitors read the loss on a slice of the training half, so the test split cannot pick the epoch count.
 
-    Passing the test set as validation data let early stopping choose the epoch count from
-    the spectra the accuracy is later reported on, so the fit is given neither a validation
-    set nor a callback that reads one. The one callback it is given only times the epochs.
+    Handing the fit the held-out spectra let the stop choose how long it trained from the very
+    spectra the accuracy is then reported on. What it watches now comes out of the training
+    half, so the two together are that whole half and the held-out spectra take no part in the
+    fit at all.
     """
-    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", epochs=5))
+    cfg = replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", epochs=5,
+                  validation_fraction=0.2, lr_drop_factor=0.5, lr_patience=2,
+                  early_stop_patience=7, min_delta=0.01)
+    train_module.train(cfg)
+
+    fitted = training["model"].fitted
+    counts = training["tracked"].logged["counts"]
+    assert counts["n_test"] == 2, "the fixture holds one spectrum of each mineral out"
+    assert fitted["x"].shape[0] + fitted["validation_data"][0].shape[0] == counts["n_train"], (
+        "what the fit trains on and what it watches are the two parts of the training half"
+    )
+    assert fitted["epochs"] == 5, "the epoch count stays a cap rather than the schedule"
+
+    monitors = {type(callback).__name__: callback for callback in fitted["callbacks"]}
+    assert set(monitors) == {"EpochTimer", "ReduceLROnPlateau", "EarlyStopping"}, (
+        "the fit is stopped by the loss it watches and timed, and given nothing else"
+    )
+    assert monitors["ReduceLROnPlateau"].factor == 0.5
+    assert monitors["ReduceLROnPlateau"].patience == 2
+    assert monitors["EarlyStopping"].patience == 7
+    assert monitors["EarlyStopping"].min_delta == 0.01
+
+
+def test_a_fit_with_nothing_to_watch_runs_its_epoch_cap_in_full(training):
+    """With no validation curve there is nothing for either monitor to read, so neither is given.
+
+    Every class here has more than one spectrum, so an empty slice is asked for rather than
+    forced by the fixture; the run is the one case where the epoch count is the schedule.
+    """
+    train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial",
+                               validation_fraction=0.0, epochs=5))
 
     fitted = training["model"].fitted
     assert "validation_data" not in fitted
     assert all(isinstance(callback, train_module.EpochTimer) for callback in fitted["callbacks"])
     assert fitted["epochs"] == 5
+    assert training["save_run"]["metrics"]["best_epoch"] is None, (
+        "with no validation curve there is no best epoch on it to name"
+    )
 
 
 def test_a_run_records_the_axis_and_length_it_trained_on(training):
@@ -339,8 +395,12 @@ def test_a_run_records_the_axis_and_length_it_trained_on(training):
     assert saved["config"].name == "trial"
     assert saved["config"].input_size == 1200
     assert (saved["config"].x_min, saved["config"].x_max) == OTHER_RANGE
-    assert saved["metrics"] == {"test_loss": 0.25, "test_accuracy": 0.75}, (
+    assert saved["metrics"]["test_loss"] == 0.25
+    assert saved["metrics"]["test_accuracy"] == 0.75, (
         "the score has to be measured on the held-out spectra and travel with the run"
+    )
+    assert saved["metrics"]["epochs_run"] == 2 and saved["metrics"]["best_epoch"] == 1, (
+        "how long the fit ran, and which epoch it kept, cannot be recovered from the config"
     )
     assert saved["mlflow_run_id"] == "mlflow-run-1", (
         "the record has to name the tracked run, so the two are findable from each other"
@@ -422,7 +482,9 @@ def test_the_run_is_mirrored_into_mlflow_under_its_own_name(training):
     train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     assert training["tracking"]["run_name"] == "trial"
-    assert training["tracked"].logged["metrics"] == {"test_loss": 0.25, "test_accuracy": 0.75}
+    assert training["tracked"].logged["metrics"] == training["save_run"]["metrics"], (
+        "the tracked copy carries the score the run directory recorded, not a second reading of it"
+    )
 
 
 def test_the_run_logs_the_split_sizes_and_the_class_balance(training):
@@ -430,11 +492,18 @@ def test_the_run_logs_the_split_sizes_and_the_class_balance(training):
     train_module.train(replace(TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial"))
 
     logged = training["tracked"].logged
-    assert logged["counts"] == {"n_train": 14, "n_test": 2, "n_augmented": 14}, (
-        "one spectrum per class is held out of the sixteen-spectrum fixture"
-    )
+    assert logged["counts"] == {
+        "n_train": 14, "n_fit": 12, "n_validation": 2, "n_test": 2, "n_augmented": 12,
+    }, "one spectrum per class is held out of the sixteen-spectrum fixture, then a fifth of the rest is watched"
     assert set(logged["class_balance"]) == {"calcite", "quartz"}
     assert all(entry["weight"] > 0 for entry in logged["class_balance"].values())
+    assert all(entry["validation_count"] == 1 for entry in logged["class_balance"].values()), (
+        "the watched slice is stratified, so every class gives up a spectrum to it"
+    )
+    assert all(
+        entry["fit_count"] + entry["validation_count"] == entry["train_count"]
+        for entry in logged["class_balance"].values()
+    )
 
 
 def test_the_run_names_the_spectra_it_held_out(training):

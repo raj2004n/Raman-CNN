@@ -5,9 +5,10 @@ numbers are handed in rather than measured here: the training flow already evalu
 model on the held-out spectra to write the score into the run's record, and measuring it a
 second time here would mean the figure and the record could disagree about the same run.
 
-The same module holds the two things a fit is measured with rather than scored by:
-``EpochTimer``, which records how long each epoch took, and ``class_scores``, which breaks
-a single accuracy down into the classes it was averaged over.
+The same module holds what a fit is driven and measured by rather than scored by:
+``EpochTimer``, which records how long each epoch took, ``held_out_callbacks``, which reads
+the validation loss to schedule the learning rate and to stop the fit, and ``class_scores``,
+which breaks a single accuracy down into the classes it was averaged over.
 """
 
 from __future__ import annotations
@@ -41,6 +42,45 @@ class EpochTimer(keras.callbacks.Callback):
     def on_epoch_end(self, epoch, logs=None):
         if self._started is not None:
             self.epoch_seconds.append(time.monotonic() - self._started)
+
+
+def held_out_callbacks(cfg):
+    """The paper's two monitors on the validation loss.
+
+    The paper reduces the learning rate by a factor of 0.7 after three consecutive epochs
+    with no improvement in the validation loss, and stops the fit after five, so the fit ends
+    itself rather than running ``epochs`` out. Both monitors read ``val_loss``, which exists
+    only once the fit has been handed validation data, so a run with no spectrum to watch gets
+    neither and runs its epoch cap in full.
+
+    The stop keeps the weights of the best epoch rather than the last. The paper says the fit
+    is terminated and not what is kept, and the epochs past the best one are the ones the
+    patience was spent on, so keeping them would be keeping the overfitting the stop exists to
+    avoid.
+
+    Args:
+        cfg (TrainConfig): The run's settings, read for the factor, the two patiences and the
+            smallest fall in the loss that counts as an improvement.
+
+    Returns:
+        list: The two callbacks, in the order the fit is given them.
+    """
+    return [
+        keras.callbacks.ReduceLROnPlateau(
+            monitor="val_loss",
+            factor=cfg.lr_drop_factor,
+            patience=cfg.lr_patience,
+            min_delta=cfg.min_delta,
+            verbose=0,
+        ),
+        keras.callbacks.EarlyStopping(
+            monitor="val_loss",
+            patience=cfg.early_stop_patience,
+            min_delta=cfg.min_delta,
+            restore_best_weights=True,
+            verbose=0,
+        ),
+    ]
 
 
 def class_scores(true_labels, predicted_labels, classes):
@@ -92,9 +132,9 @@ def class_scores(true_labels, predicted_labels, classes):
 def _curve(axis, history, training_key, validation_key, title, ylabel):
     """Draws one training curve, with the matching validation curve when the fit made one.
 
-    A run trains for a fixed number of epochs with no held-out set to stop on, so the
-    history usually holds training curves only; a fit that was given validation data
-    still gets its second curve drawn.
+    A run whose classes are all single spectra has nothing to watch, so its history holds
+    training curves only; every other fit is handed a validation slice and gets both, which
+    is what the two monitors were reading when they scheduled the rate and stopped the fit.
     """
     axis.plot(history.history[training_key], label='training')
     if validation_key in history.history:

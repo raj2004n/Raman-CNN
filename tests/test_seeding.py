@@ -1,11 +1,12 @@
 """What a training run's seed decides, and that nothing else decides it.
 
-A run draws in many places: which spectrum each class holds out for the test set, the
-shift, the proportional noise, the background, the additive noise, the points and
-interpolation order of every resampling, the mixing coefficient of every combination, and
-the network's initial weights. Everything but the weights is drawn from a generator built
-from the run's seed, so it is repeatable and can be tested by giving the same seed twice;
-the weights are drawn by Keras from its own global state, so ``train`` seeds that too.
+A run draws in many places: which spectrum each class holds out for the test set, which
+spectra of the rest the fit watches, the shift, the proportional noise, the background, the
+additive noise, the points and interpolation order of every resampling, the mixing
+coefficient of every combination, and the network's initial weights. Everything but the
+weights is drawn from a generator built from the run's seed, so it is repeatable and can be
+tested by giving the same seed twice; the weights are drawn by Keras from its own global
+state, so ``train`` seeds that too.
 
 The last test is the one that keeps this true: it reads the package's syntax tree and
 fails if any module reaches for the global generator again.
@@ -84,6 +85,46 @@ def test_one_spectrum_is_held_out_per_class():
 
     assert sorted(labels[test_index]) == ["calcite", "quartz"], "one per class that has more than one"
     assert "pyrite" not in labels[test_index], "a class of one has nothing to spare"
+
+
+def test_the_watched_slice_is_drawn_class_by_class():
+    """Every class gives up the same share of itself, and a class of one gives up nothing.
+
+    A slice drawn from the whole training half at once can come back missing a class
+    entirely, and a loss measured over a slice missing a class says nothing about the classes
+    it did keep.
+    """
+    labels = np.array(["quartz"] * 10 + ["calcite"] * 10 + ["pyrite"])
+    fit_index, validation_index = pre.validation_split(labels, np.random.default_rng(0), 0.2)
+
+    assert sorted(labels[validation_index]) == ["calcite", "calcite", "quartz", "quartz"], (
+        "a fifth of each class of ten, and nothing from the class of one"
+    )
+    assert "pyrite" in labels[fit_index], "a class of one has nothing to spare"
+    assert sorted(list(fit_index) + list(validation_index)) == list(range(len(labels))), (
+        "every spectrum is either fitted on or watched, and none is both"
+    )
+
+
+def test_a_slice_of_nothing_leaves_the_whole_half_to_the_fit():
+    """A share of nothing rounds to nothing, which is the case a run watches no spectrum in."""
+    labels = np.array(["quartz"] * 3 + ["calcite"] * 3)
+    fit_index, validation_index = pre.validation_split(labels, np.random.default_rng(0), 0.0)
+
+    assert len(validation_index) == 0
+    assert sorted(fit_index.tolist()) == list(range(6))
+    assert validation_index.dtype.kind == "i", "an empty index is still an index and not a float"
+
+
+def test_the_watched_slice_follows_the_seed():
+    """Which spectra the fit watches decides how long it trains, so it repeats from the seed."""
+    labels = np.array(["quartz"] * 4 + ["calcite"] * 4)
+
+    def watched(seed):
+        return tuple(pre.validation_split(labels, np.random.default_rng(seed), 0.25)[1])
+
+    assert watched(7) == watched(7)
+    assert len({watched(seed) for seed in range(6)}) > 1, "one spectrum per class is drawn"
 
 
 def test_the_augmentation_is_the_same_for_the_same_seed():

@@ -20,7 +20,20 @@ input_size: 1392
 x_min: 200.0
 x_max: 1591.0
 
+# The fit watches a slice of its own training half and ends itself when the loss on that
+# slice stops improving, which is the paper's protocol. ``epochs`` is therefore a cap and not
+# the schedule. ``validation_fraction`` is the share of the training half the slice takes,
+# drawn class by class so both sides carry every class; the paper's five folds each hold out a
+# fifth, which is where the shipped fifth comes from, though the paper states no share for
+# this purpose. ``lr_drop_factor`` and ``lr_patience`` are the paper's 0.7 and three epochs, and
+# ``early_stop_patience`` its five. ``min_delta`` is how far the loss has to fall to count as
+# an improvement, which the paper leaves unstated and which therefore requires nothing at all.
 epochs: 50
+validation_fraction: 0.2
+lr_drop_factor: 0.7
+lr_patience: 3
+early_stop_patience: 5
+min_delta: 0.0
 
 # How many copies of each transform an individual training spectrum contributes. The paper
 # names five transforms, gives no count for any of them, and says only that the resampling is

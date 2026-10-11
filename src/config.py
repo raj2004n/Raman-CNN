@@ -192,9 +192,16 @@ class TrainConfig:
     ``min_class_samples`` drops the minerals too few spectra are identified as, which
     would otherwise carry a class the model cannot learn and a score that swings on it.
 
-    ``epochs`` is the whole training schedule: the fit runs it in full and nothing
-    reads a held-out loss to stop early, so the test spectra score the finished model
-    and never decide how long it trains.
+    ``epochs`` is the cap rather than the schedule. The fit watches a slice of its own
+    training half and ends itself when the loss on that slice stops improving, which is the
+    paper's protocol, so the test spectra still score the finished model and never decide how
+    long it trains. ``validation_fraction`` is the share of the training half the slice takes,
+    drawn class by class so both sides carry every class; the paper's five folds each hold out
+    a fifth, which is where the shipped fifth comes from, though the paper states no share for
+    this purpose. ``lr_drop_factor`` and ``lr_patience`` are the paper's 0.7 and three epochs,
+    and ``early_stop_patience`` its five. ``min_delta`` is how far the loss has to fall to
+    count as an improvement, which the paper leaves unstated and which therefore requires
+    nothing at all.
 
     The augmentation is five transforms. ``n_shift``, ``n_noise``, ``n_amplitude``,
     ``n_gaussian`` and ``n_resample`` are how many copies of each an individual
@@ -240,6 +247,11 @@ class TrainConfig:
     x_min: float
     x_max: float
     epochs: int
+    validation_fraction: float
+    lr_drop_factor: float
+    lr_patience: int
+    early_stop_patience: int
+    min_delta: float
     n_shift: int
     n_noise: int
     n_amplitude: int

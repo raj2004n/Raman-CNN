@@ -340,3 +340,49 @@ def leave_one_out_split(y_data, rng):
             train_index.extend([i for i in indices if i != test_pick])
 
     return np.array(train_index), np.array(test_index)
+
+
+def validation_split(y_train_labels, rng, fraction):
+    """The indices to fit on and the indices the fit watches, drawn class by class.
+
+    The slice the fit watches is drawn from the training half, so the spectra the run is
+    later scored on play no part in how long it trains. It is stratified: each class gives up
+    the same share of itself, since a slice drawn from the whole half at once can come back
+    missing a class entirely, and a loss measured over a slice missing a class says nothing
+    about the classes it did keep. A class with one spectrum in the training half has nothing
+    to spare and stays whole, which is the rule ``leave_one_out_split`` applies for the same
+    reason.
+
+    Which spectra are watched is drawn from ``rng``, so it is a property of the run's seed,
+    as which spectra are held out is.
+
+    Args:
+        y_train_labels (Sequence[str]): The class label of each spectrum in the training half.
+        rng (np.random.Generator): The run's generator, as in ``leave_one_out_split``.
+        fraction (float): The share of each class the watched slice takes.
+
+    Returns:
+        tuple: The indices to fit on and the indices to watch, both into the training half.
+    """
+    class_indices = defaultdict(list)
+    for index, label in enumerate(y_train_labels):
+        class_indices[label].append(index)
+
+    fit_index = []
+    validation_index = []
+
+    for indices in class_indices.values():
+        # A class of one has nothing to spare, and a slice that took a whole class would
+        # leave the fit with no example of that class at all.
+        watched = min(int(round(fraction * len(indices))), len(indices) - 1)
+        if watched < 1:
+            fit_index.extend(indices)
+            continue
+
+        picked = set(rng.choice(np.asarray(indices), size=watched, replace=False).tolist())
+        validation_index.extend(sorted(picked))
+        fit_index.extend(index for index in indices if index not in picked)
+
+    # An empty slice is a real outcome, since a share of nothing rounds to nothing, and an
+    # untyped empty array is a float one that cannot index anything.
+    return np.array(fit_index, dtype=int), np.array(validation_index, dtype=int)
