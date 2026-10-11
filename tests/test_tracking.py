@@ -274,6 +274,19 @@ def test_the_fold_scores_are_logged_beside_the_mean(fake_mlflow):
     assert (tracking.FOLD_SCORES_ARTIFACT, folds) in fake_mlflow.dicts
 
 
+def test_the_scores_at_each_shifted_spectrum_are_logged(fake_mlflow):
+    """A sweep is read as a curve, so it goes up row by row rather than as its value at zero."""
+    shifts = [
+        {"shift": -15, "n": 400, "top1": 0.55, "top3": 0.8, "confidence_gap": 0.3},
+        {"shift": 0, "n": 400, "top1": 0.62, "top3": 0.85, "confidence_gap": 0.4},
+    ]
+
+    with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
+        tracked.log_shifts(shifts)
+
+    assert (tracking.SHIFT_SCORES_ARTIFACT, shifts) in fake_mlflow.dicts
+
+
 def test_the_score_and_the_manifest_digests_are_logged(fake_mlflow):
     """The numbers and the data digests come from the run's own record, not a second measurement."""
     manifest = runs.RunManifest(

@@ -66,6 +66,11 @@ HELD_OUT_ARTIFACT = "held_out.json"
 #: The artifact the per-fold scores and sizes are uploaded as, one entry per fold.
 FOLD_SCORES_ARTIFACT = "fold_scores.json"
 
+#: The artifact the score at each swept shift is uploaded as, one entry per shift. The run
+#: directory's manifest holds the same rows, and they are uploaded as well because a sweep is
+#: read beside the runs it is compared with rather than one run at a time.
+SHIFT_SCORES_ARTIFACT = "shift_scores.json"
+
 #: The artifact the recorded package versions are uploaded as. A version per package
 #: outgrows the tag budget, and the manifest already holds the same mapping.
 PACKAGE_VERSIONS_ARTIFACT = "package_versions.json"
@@ -197,6 +202,22 @@ class TrackedRun:
         if not self.tracked:
             return
         self._mlflow.log_dict(list(folds), FOLD_SCORES_ARTIFACT)
+
+    def log_shifts(self, shifts):
+        """What the held-out spectra scored once they were moved along the axis.
+
+        A single accuracy says how often the model was right on the spectra as they were
+        recorded, and nothing about how far a measurement may drift before it is not. The sweep
+        is recorded row by row, including the unmoved row, so the curve of a score against a
+        shift is readable from the tracked run rather than only its value at zero.
+
+        Args:
+            shifts (Sequence[dict]): One entry per swept shift, as the training flow recorded
+                it: the shift in grid points, and what the pooled held-out spectra scored at it.
+        """
+        if not self.tracked:
+            return
+        self._mlflow.log_dict(list(shifts), SHIFT_SCORES_ARTIFACT)
 
     def log_data(self, counts, class_balance):
         """How much data the run read, and how each fold's split weighted the classes.

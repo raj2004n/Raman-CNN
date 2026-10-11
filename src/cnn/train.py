@@ -28,11 +28,19 @@ from src.config import TrainConfig, load_train
 from src.cnn import runs, tracking
 from src.cnn.cnn_preprocessing import (
     build_augmented_dataset,
+    shift_spectra,
     standardise_data,
     stratified_folds,
     validation_split,
 )
-from src.cnn.evaluate import EarlyStop, Plateau, class_scores, show_results
+from src.cnn.evaluate import (
+    EarlyStop,
+    Plateau,
+    class_scores,
+    fold_summary,
+    held_out_report,
+    show_results,
+)
 from src.cnn.model import MODELS, build_optimizer, resolve_device
 from src.data.rruff import load_archive, mineral, prune_small_classes, select_for_training, substance
 
@@ -59,6 +67,8 @@ class Fold:
     history: dict
     test_loss: float
     test_accuracy: float
+    report: dict
+    shift_reports: dict
     epochs_run: int
     best_epoch: int | None
     y_true: np.ndarray
@@ -354,6 +364,26 @@ def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, 
     probabilities = model.predict_proba(test_spectra)
     y_predicted = encoder.inverse_transform(probabilities.argmax(axis=1))
 
+    # What the fold scored beyond a single accuracy: how often the true mineral was among its
+    # three best guesses, and how far its best guess stood ahead of the next one. Both are read
+    # off the probabilities the predictions above came from, so the three cannot disagree about
+    # the same fold.
+    report = held_out_report(probabilities, y_test_integers)
+
+    # How the score holds up when the spectra are moved along the axis, which is the paper's
+    # robustness measurement. The fold's own model is re-scored rather than a second model being
+    # fitted to shifted copies, so the sweep measures how far this fit's decision has travelled
+    # from where it was trained and not something else that happened to be trained on a shift.
+    shift_reports = {
+        shift: held_out_report(
+            model.predict_proba(
+                torch.as_tensor(shift_spectra(x_test, shift), dtype=torch.float32, device=device)
+            ),
+            y_test_integers,
+        )
+        for shift in cfg.sweep_shifts
+    }
+
     return Fold(
         number=number,
         test_index=test_index,
@@ -361,6 +391,8 @@ def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, 
         history=history,
         test_loss=float(test_loss),
         test_accuracy=float(test_accuracy),
+        report=report,
+        shift_reports=shift_reports,
         epochs_run=epochs_run,
         best_epoch=best_epoch,
         y_true=y_test_labels,
@@ -392,14 +424,18 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     network it built, so the score it reports can be traced back to a run that can be repeated
     and which network produced it does not have to be inferred from the run's name. It records a
     score for every fold beside the mean, since folds that agree and folds that do not carry the
-    same mean.
+    same mean. Alongside the accuracy it reports how often the true mineral was among the model's
+    three best guesses and how far its best guess stood ahead of the next one, and it re-scores
+    every fold's held-out spectra at each shift in ``cfg.sweep_shifts``, which is how far the
+    score has to travel along the axis before the model stops recognising the same mineral.
 
     When ``cfg.track`` is set and MLflow is installed the same facts are mirrored to a tracked
     run, whose id goes into the manifest; otherwise the run directory is written alone and
     nothing is tracked. The tracked copy also holds facts the directory does not, because they
     are wanted for reading a result rather than for loading a model: how each fold's split
     balanced the classes, the class by class held-out scores and the confusion matrix over all
-    the folds pooled, which spectra were held out, and how long the fits took.
+    the folds pooled, the score at each swept shift, which spectra were held out, and how long the
+    fits took.
 
     The network built is the one ``cfg.model`` names, from the settings in ``cfg.architecture``,
     so a run which varies one of those settings is repeatable from its own record; a name no
@@ -486,11 +522,20 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         # though the fit's seeds count from zero.
         saved_fold = int(np.argmin(np.abs(accuracies - accuracies.mean()))) + 1
 
+        # Top-3 and the confidence gap are reported the way the accuracy is, as the mean over
+        # the folds with the spread beside it, so the three describe the same fits on the same
+        # footing rather than one being pooled over the spectra and another averaged over folds.
+        summary = fold_summary([fold.report for fold in results])
+
         # The spread is the population standard deviation rather than the sample one, so that a
         # run asked for a single fold still has a spread it can record.
         metrics = {
             "test_accuracy": float(accuracies.mean()),
             "test_accuracy_std": float(accuracies.std()),
+            "test_top3": summary["top3"],
+            "test_top3_std": summary["top3_std"],
+            "test_confidence_gap": summary["confidence_gap"],
+            "test_confidence_gap_std": summary["confidence_gap_std"],
             "test_loss": float(losses.mean()),
             "test_loss_std": float(losses.std()),
             "n_folds": len(results),
@@ -501,6 +546,11 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
             "Held-out accuracy: %.4f +/- %.4f over %s folds and %s spectra",
             metrics["test_accuracy"], metrics["test_accuracy_std"], len(results), len(y_data),
         )
+        logger.info(
+            "Held-out top-3: %.4f +/- %.4f, confidence gap: %.4f +/- %.4f",
+            metrics["test_top3"], metrics["test_top3_std"],
+            metrics["test_confidence_gap"], metrics["test_confidence_gap_std"],
+        )
 
         # One row per fold, so a report can show whether the folds agreed instead of only what
         # they averaged to. The sizes each fold trained on are here rather than in the run's
@@ -510,6 +560,8 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
                 "fold": fold.number + 1,
                 "test_loss": fold.test_loss,
                 "test_accuracy": fold.test_accuracy,
+                "test_top3": fold.report["top3"],
+                "confidence_gap": fold.report["confidence_gap"],
                 "epochs_run": fold.epochs_run,
                 "best_epoch": fold.best_epoch,
                 "seconds": round(fold.seconds, 3),
@@ -538,6 +590,25 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
             for index in held_out_index
         ]
 
+        # One row per shift the run was asked to sweep, in the order the shifts were named, so a
+        # reader can follow the score out from the unmoved case in either direction. Each row is
+        # summarised over the folds exactly as the run's own scores are, which is what lets a row
+        # be read against the accuracy above it; the unmoved row is expected to repeat it, and a
+        # row that did not would mean the sweep was measuring something other than the same
+        # spectra.
+        shifts = [
+            {
+                "shift": int(shift),
+                **fold_summary([fold.shift_reports[shift] for fold in results]),
+            }
+            for shift in cfg.sweep_shifts
+        ]
+        for row in shifts:
+            logger.info(
+                "Shift %+d: top-1 %.4f, top-3 %.4f, confidence gap %.4f",
+                row["shift"], row["top1"], row["top3"], row["confidence_gap"],
+            )
+
         # What the dataset held, which is the same whichever fold is looked at.
         counts = {
             "n_folds": len(results),
@@ -561,6 +632,7 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
             encoder=le,
             metrics=metrics,
             folds=fold_records,
+            shifts=shifts,
             mlflow_run_id=tracked.run_id,
         )
         logger.info("Wrote run '%s' to %s from fold %s", manifest.name, run_dir, saved_fold)
@@ -574,13 +646,14 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         # curves exist only now, and the data digests and the architecture are read out of
         # the manifest rather than measured a second time. The remaining calls carry facts the
         # directory does not: how each fold's split balanced the classes, what the model scored
-        # class by class over every fold pooled, which spectra were held out, and how long the
-        # fits took.
+        # class by class over every fold pooled, the score at each swept shift, which spectra
+        # were held out, and how long the fits took.
         tracked.log_history(histories)
         tracked.log_metrics(metrics)
         tracked.log_manifest(manifest)
         tracked.log_data(counts, class_balance)
         tracked.log_folds(fold_records)
+        tracked.log_shifts(shifts)
         tracked.log_class_scores(scores)
         tracked.log_held_out(held_out)
         tracked.log_durations(total_seconds, epoch_seconds)

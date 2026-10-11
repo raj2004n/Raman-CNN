@@ -281,6 +281,9 @@ class RunManifest:
         folds: One entry per cross-validation fold, holding what that fold scored, how long
             it ran for, and how many spectra of each class it trained on. It is empty for a
             manifest written before the run was cross-validated.
+        shifts: One entry per shift the run swept, holding that shift in grid points and what
+            the folds' held-out spectra scored once they were moved by it. It is empty for a
+            manifest written before the sweep existed.
         config: The training config as it was passed, so the epoch cap and the
             augmentation counts travel with the run.
         architecture: The layer list of the model that was built, from ``model_architecture``,
@@ -303,6 +306,7 @@ class RunManifest:
     mlflow_run_id: str | None = None
     metrics: dict = field(default_factory=dict)
     folds: list = field(default_factory=list)
+    shifts: list = field(default_factory=list)
     config: dict = field(default_factory=dict)
     architecture: dict = field(default_factory=dict)
 
@@ -445,7 +449,9 @@ def check_axis_covers_training_range(manifest, spectral_axis):
         )
 
 
-def save_run(directory, config, model, encoder, metrics=None, folds=None, mlflow_run_id=None):
+def save_run(
+    directory, config, model, encoder, metrics=None, folds=None, shifts=None, mlflow_run_id=None
+):
     """Writes a trained model and everything needed to use and to re-run it into one directory.
 
     Args:
@@ -466,6 +472,10 @@ def save_run(directory, config, model, encoder, metrics=None, folds=None, mlflow
         folds (list, optional): One entry per fold, as the training flow recorded it. It
             travels with the mean in ``metrics``, so a run whose folds disagreed can be
             told from one whose folds agreed.
+        shifts (list, optional): One entry per swept shift, as the training flow recorded
+            it. It travels with the mean in ``metrics`` for the same reason, since a score
+            that only holds up at no shift is a different result from one that holds up
+            across the sweep.
         mlflow_run_id (str, optional): The MLflow run this one was mirrored to, when
             tracking was on. None records a run that was not tracked, which is also what
             a manifest written before the field existed reads as.
@@ -499,6 +509,7 @@ def save_run(directory, config, model, encoder, metrics=None, folds=None, mlflow
         mlflow_run_id=mlflow_run_id,
         metrics=dict(metrics or {}),
         folds=list(folds or []),
+        shifts=list(shifts or []),
         config=asdict(config),
         architecture=model_architecture(model),
     )

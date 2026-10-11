@@ -156,8 +156,83 @@ def test_the_new_copies_stay_on_the_scale_of_the_spectrum_they_came_from():
             assert np.all(copy >= 0.0)
 
 
+def test_a_shift_moves_the_spectrum_and_pads_what_it_leaves_behind():
+    """A positive move carries the band towards higher wavenumbers, a negative one back down."""
+    spectrum = np.zeros((16, 1))
+    spectrum[6:10, 0] = [0.3, 0.7, 0.7, 0.3]
+
+    moved = pre.shift_spectra(spectrum[np.newaxis], 3)[0]
+
+    assert moved.shape == spectrum.shape
+    assert np.array_equal(moved[9:13, 0], spectrum[6:10, 0]), "the band travelled three points"
+    assert np.all(moved[:3] == 0.0), "the three points it left behind read nothing"
+
+    back = pre.shift_spectra(spectrum[np.newaxis], -3)[0]
+    assert np.array_equal(back[3:7, 0], spectrum[6:10, 0])
+    assert np.all(back[-3:] == 0.0)
+
+
+def test_what_a_move_carries_off_the_end_of_the_axis_is_dropped_not_wrapped():
+    """A value carried round to the other end would be an intensity at a wavenumber never measured.
+
+    The band starts at the lowest wavenumber, so moving it down carries it off the axis
+    altogether: the moved spectrum reads nothing at all. Wrapping it would have put it at the
+    top of the axis instead.
+    """
+    spectrum = np.zeros((16, 1))
+    spectrum[0, 0] = 1.0
+
+    moved = pre.shift_spectra(spectrum[np.newaxis], 3)[0]
+    assert moved[3, 0] == 1.0
+    assert np.all(moved[:3] == 0.0)
+
+    carried_off = pre.shift_spectra(spectrum[np.newaxis], -3)[0]
+    assert np.all(carried_off == 0.0)
+
+
+def test_a_move_of_zero_returns_the_spectra_as_they_were():
+    """The unmoved case is not a special case for a caller, only for the arithmetic.
+
+    The sweep names zero among its shifts, and the row it produces has to be the spectra as
+    recorded, so a zero move returns them whole rather than moved by nothing.
+    """
+    spectra = np.array([_band(32), _band(32)])
+
+    unmoved = pre.shift_spectra(spectra, 0)
+
+    assert np.array_equal(unmoved, spectra)
+    assert unmoved is not spectra, "a copy, so a caller cannot reach back into the input"
+
+
+def test_a_swept_shift_moves_a_spectrum_the_way_the_augmentation_does():
+    """One move in one place: an augmentation is a swept shift with a drawn size.
+
+    The two are measured the same way and have to travel along the axis the same way, or a
+    sweep of the held-out spectra would not be measuring the robustness the augmentation
+    trained for.
+    """
+    spectrum = _band(32)
+    for shift in (-4, -1, 1, 4):
+        # the augmentation draws until it has a non-zero move, so the stub answers with the
+        # wanted value on its first call and the comparison stays a single call against a
+        # single call
+        assert np.array_equal(
+            pre.augment_shift(spectrum, _FixedRng(shift), max_shift=4),
+            pre.shift_spectra(spectrum[np.newaxis], shift)[0],
+        )
+
+
+class _FixedRng:
+    """A generator stub whose only draw is the given shift."""
+
+    def __init__(self, shift):
+        self.shift = shift
+
+    def integers(self, low, high):
+        return self.shift
+
+
 def test_each_transform_draws_the_copies_it_is_asked_for():
-    """The five counts are independent, so one transform's setting cannot stand in for another's."""
     labels = np.array(["quartz"])
     x = np.array([_band(32)])
 

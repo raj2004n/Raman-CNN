@@ -68,6 +68,16 @@ amplitude_scale: 0.05
 gaussian_sigma: 0.02
 min_resample_points: 64
 
+# How far the held-out spectra are moved along the axis before they are scored again, in grid
+# points, which is the paper's robustness check: the paper re-scores its test set at shifts of
+# 15 and 30 wavenumbers either way. One point is one wavenumber on the shipped axis. The paper
+# says neither how the move is applied nor whether the model is retrained for each shift, so
+# the shipped list moves the spectra zero-padded exactly as the shift augmentation does and
+# re-scores the model each fold already fitted. Every shift is summarised over the folds the
+# way the run's own score is, so the rows read against it. Zero is in the list, so the row it
+# gives is the one the run reports anyway.
+sweep_shifts: [-30, -15, 0, 15, 30]
+
 model: liu
 name: null
 track: true

@@ -51,12 +51,44 @@ def standardise_data(spectra_list, target_length, x_min, x_max):
     # returns shape (target_length, 1)
     return np.array(standardised_data)
 
+def shift_spectra(spectra, shift):
+    """Copies of spectra moved along the axis by a fixed number of points.
+
+    The move stands in for a calibration drift, or for the shift a measurement of the same
+    mineral shows under conditions other than the ones it was recorded under. Where the move
+    opens a gap the spectra are padded with zeros, which is the same padding the shared axis
+    uses outside a spectrum's own range.
+
+    A move of zero returns the spectra unchanged, so a caller listing the shifts it means can
+    include the unmoved case in the list without it being a special case.
+
+    Args:
+        spectra (np.ndarray): Standardised spectra, shaped (spectra, points, 1).
+        shift (int): How far to move them, in grid points, positive towards higher
+            wavenumbers.
+
+    Returns:
+        np.ndarray: The moved spectra, the same shape.
+    """
+    spectra = np.asarray(spectra)
+    if shift == 0:
+        return spectra.copy()
+
+    # numpy roll moves the points for its quickness; what it wraps round to the other end is
+    # then replaced, since a wrapped value is a point the spectrum was never measured at.
+    moved = np.roll(spectra, shift, axis=1)
+    if shift > 0:
+        moved[:, :shift] = 0
+    else:
+        moved[:, shift:] = 0
+    return moved
+
 def augment_shift(spectrum, rng, max_shift=TRAIN_CONFIG.shift_samples):
     """A copy of the spectrum moved along the axis by a random number of points.
 
-    The move stands in for the small calibration drift a spectrometer shows between runs.
-    Where the move opens a gap the spectrum is padded with zeros, which is the same
-    padding the shared axis uses outside a spectrum's own range.
+    The move stands in for the small calibration drift a spectrometer shows between runs, and
+    is applied by ``shift_spectra``, so an augmentation and a swept shift move a spectrum the
+    same way.
 
     Args:
         spectrum: One standardised spectrum, shaped (points, 1).
@@ -65,24 +97,13 @@ def augment_shift(spectrum, rng, max_shift=TRAIN_CONFIG.shift_samples):
             else that happens to be drawing from the global generator.
         max_shift (int): The largest move, in grid points, either way.
     """
-    intensity = spectrum[:, 0].copy() # again, the shape is (target_length, 1)
-
     # draw the move, redrawing a zero which would only duplicate the original
     shift = int(rng.integers(-max_shift, max_shift + 1))
     while shift == 0:
         shift = int(rng.integers(-max_shift, max_shift + 1))
 
-    # use numpy roll to shift for its quickness
-    intensity = np.roll(intensity, shift)
-    # np roll wraps, replace values to 0 that were wrapped around
-    if shift > 0:
-        intensity[:shift] = 0
-    else:
-        intensity[shift:] = 0
-
     # reshape to fit CNN model's req
-    spectrum = intensity.reshape(-1, 1)
-    return spectrum
+    return shift_spectra(spectrum[np.newaxis], shift)[0]
 
 def augment_noise(spectrum, rng, fraction=TRAIN_CONFIG.noise_fraction):
     """A copy of the spectrum with noise added in proportion to its own intensity.

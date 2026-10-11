@@ -312,6 +312,9 @@ def training(monkeypatch):
         def log_folds(self, folds):
             self.logged["folds"] = list(folds)
 
+        def log_shifts(self, shifts):
+            self.logged["shifts"] = list(shifts)
+
         def log_class_scores(self, scores):
             self.logged["scores"] = scores
 
@@ -539,6 +542,69 @@ def test_the_class_by_class_report_is_taken_over_every_fold_pooled(training):
     scores = training["tracked"].logged["scores"]
     assert set(scores["per_class"]) == {"calcite", "quartz"}
     assert len(scores["confusion_matrix"]) == 2
+
+
+def test_the_run_reports_top3_and_the_confidence_gap_beside_the_accuracy(training):
+    """Three numbers about the same held-out spectra, each answering a different question.
+
+    Top-3 is an accuracy over the three best guesses, so it cannot be below the top-1 one; the
+    confidence gap is a margin between two probabilities, so it lies in the unit interval. Both
+    are reported for the run and for every fold, since a run whose folds disagreed carries the
+    same mean as one whose folds agreed.
+    """
+    train_module.train(_cfg())
+
+    metrics = training["save_run"]["metrics"]
+    assert 1.0 >= metrics["test_top3"] >= metrics["test_accuracy"] >= 0.0
+    assert 1.0 >= metrics["test_confidence_gap"] >= 0.0
+    assert metrics["test_top3_std"] >= 0.0 and metrics["test_confidence_gap_std"] >= 0.0
+
+    folds = training["save_run"]["folds"]
+    assert all("test_top3" in record and "confidence_gap" in record for record in folds)
+    assert all(record["test_top3"] >= record["test_accuracy"] for record in folds)
+
+
+def test_the_run_scores_the_held_out_spectra_at_every_swept_shift(training):
+    """One row per shift the config names, in the order it names them, over the same spectra.
+
+    The sweep is what the paper's robustness table is: the held-out spectra are moved along the
+    axis and scored again. Every row therefore covers the same spectra as the run's own score,
+    or the rows would be a comparison of different sets rather than of the same set at different
+    shifts.
+    """
+    train_module.train(_cfg(sweep_shifts=(0, 12)))
+
+    shifts = training["save_run"]["shifts"]
+    assert [row["shift"] for row in shifts] == [0, 12], (
+        "the rows follow the config's order, so the sweep reads as a curve"
+    )
+    assert all(row["n"] == 16 for row in shifts), "every row covers the whole held-out set"
+    assert all(row["top3"] >= row["top1"] for row in shifts)
+    assert training["tracked"].logged["shifts"] == shifts, (
+        "the tracked copy holds the same rows the run directory does"
+    )
+
+
+def test_the_unmoved_row_repeats_the_run_s_own_score(training):
+    """A shift of zero is the spectra as recorded, so its row is the score the run reports.
+
+    Pinning this is what makes the rest of the sweep read as a departure from a known point: a
+    row at zero that disagreed with the run's own numbers would mean the two were measured over
+    different spectra, or summarised in different ways. The accuracy behind the row is the same
+    counts read as a float32 mean in the one place and as a fraction in the other, which is where
+    the tolerance comes from.
+    """
+    train_module.train(_cfg())
+
+    metrics = training["save_run"]["metrics"]
+    unmoved = next(row for row in training["save_run"]["shifts"] if row["shift"] == 0)
+    assert unmoved["n"] == 16
+    assert unmoved["top1"] == pytest.approx(metrics["test_accuracy"], abs=1e-6)
+    assert unmoved["top1_std"] == pytest.approx(metrics["test_accuracy_std"], abs=1e-6)
+    assert unmoved["top3"] == metrics["test_top3"]
+    assert unmoved["top3_std"] == metrics["test_top3_std"]
+    assert unmoved["confidence_gap"] == metrics["test_confidence_gap"]
+    assert unmoved["confidence_gap_std"] == metrics["test_confidence_gap_std"]
 
 
 def test_one_seeded_generator_carries_the_whole_data_side(training):

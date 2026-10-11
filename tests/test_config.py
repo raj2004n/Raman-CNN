@@ -77,6 +77,9 @@ def test_the_shipped_files_hold_the_values_the_framework_runs_with():
         config.TRAIN_CONFIG.gaussian_sigma,
         config.TRAIN_CONFIG.min_resample_points,
     ) == (25, 0.02, 0.05, 0.02, 64)
+    assert config.TRAIN_CONFIG.sweep_shifts == (-30, -15, 0, 15, 30), (
+        "the paper's shifts either way, plus the unmoved case the run's own score is measured at"
+    )
     assert config.NMF_CONFIG.max_iter == 10000
     assert (config.ESTIMATOR_CONFIG.reject_above, config.ESTIMATOR_CONFIG.min_votes) == (10, 2)
 

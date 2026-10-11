@@ -224,6 +224,15 @@ class TrainConfig:
     more often than the rest, but gives no count or size for any of them, so every
     number here is this project's.
 
+    ``sweep_shifts`` is how far the held-out spectra are moved along the axis before they are
+    scored again, in grid points, and it is the paper's robustness measurement: the paper
+    re-scores its test set at shifts of 15 and 30 wavenumbers either way and reports the
+    accuracy it falls to. One point is one wavenumber on the shipped axis, so the shipped
+    values are those numbers. The paper does not say how the shift is applied, and this project
+    moves a spectrum the way the shift augmentation moves a training copy and re-scores the
+    model the fold already fits rather than training one per shift. Zero is in the list, so the
+    unshifted score is reported from the same measurement as the rest.
+
     ``seed`` is the single seed a run draws from, taken from ``configs/project.yaml``
     unless this file names one. It fixes which fold each spectrum lands in, which spectra of
     a fold's training part the fit watches, the augmentations applied to the rest, and the
@@ -274,6 +283,7 @@ class TrainConfig:
     amplitude_scale: float
     gaussian_sigma: float
     min_resample_points: int
+    sweep_shifts: tuple[int, ...]
     seed: int
     model: str
     architecture: CnnConfig
