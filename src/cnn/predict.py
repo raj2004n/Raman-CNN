@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 from src.cnn import runs
 from src.data.loader import get_raw_hsi_cube
 from src.cnn.cnn_preprocessing import standardise_data
@@ -46,7 +47,9 @@ def predict(run_path, path, x, y):
             x_min=manifest.x_min,
             x_max=manifest.x_max,
         )
-        predictions = model.predict(x_new, verbose=0)  # (width, num_classes)
+        predictions = model.predict_proba(
+            torch.as_tensor(x_new, dtype=torch.float32)
+        )  # (width, num_classes)
 
         # top prediction per pixel
         predicted_indices = np.argmax(predictions, axis=1)

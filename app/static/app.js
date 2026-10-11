@@ -2196,7 +2196,7 @@ async function renderPredict(root) {
     if (!entry) {
       factsBody.append(placeholder(
         `No runs were found in ${catalogue.directory}. A run is a directory holding ` +
-        "model.keras, label_encoder.pkl and run.json, as training writes them."
+        "model.pt, label_encoder.pkl and run.json, as training writes them."
       ));
       return;
     }

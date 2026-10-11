@@ -51,11 +51,10 @@ Raman surface mapping produces large volumes of spectral data - hundreds to thou
 │   ├── logs.py            # The one place logging is configured, called by entry points
 │   └── paths.py           # Repository, artifact and output directories
 ├── artifacts/
-│   ├── models/            # Saved Keras model files
-│   ├── weights/           # Saved model weights
-│   ├── encoders/          # Label encoders for compound classes
-│   ├── metadata/          # Wavenumber range files
 │   ├── runs/<name>/       # One directory per trained run: model, encoder, run.json
+│   ├── jobs/              # One directory per browser job, and its outputs
+│   ├── sessions/          # The one map the interface currently holds
+│   ├── saved_maps.json    # The maps the interface has opened before
 │   └── mlruns/            # MLflow's file store, when runs are tracked
 ├── images/                # Figures used by this README
 ├── notebooks/             # Exploratory scripts and examples
@@ -100,9 +99,10 @@ both extras:
 .venv/bin/pip install -e '.[dev,web]'
 ```
 
-The `[notebooks]` extra adds torch, which one notebook needs and the framework itself does
-not. The web server is kept out of the core dependencies on purpose: a trained run records
-the core list among its facts, and a model was not trained against a web server.
+The `[notebooks]` extra adds what runs a notebook rather than the framework: the packages
+that execute one to a file with its outputs in it. The web server is kept out of the core
+dependencies on purpose: a trained run records the core list among its facts, and a model
+was not trained against a web server.
 
 The `[tracking]` extra adds MLflow, which mirrors a training run into a searchable store:
 
@@ -119,22 +119,14 @@ directory it writes is the record either way.
 Beside the run directory's own facts, a tracked run holds the diagnostics that only a
 searchable store wants: how the split balanced the classes and the weights it gave them,
 the held-out scores broken down class by class with the confusion matrix, which spectra
-were held out, how long the fit took, and the commit the code was at. The model, the
-encoder and the model diagram stay in the run directory, which is still what a prediction
-loads.
+were held out, how long the fit took, and the commit the code was at. The model and the
+encoder stay in the run directory, which is still what a prediction loads.
 
 Installing the extra also holds pandas below 3 and protobuf below 7, which is MLflow's own
 cap on them and not a choice made here. Both are below what the core environment pins, so
 the extra is deliberately left out of `requirements.txt`, whose pins describe the
 environment the browser interface was verified in; a tracked environment resolves those two
 a little lower than the pinned file says.
-
-Training calls `keras.utils.plot_model`, which shells out to Graphviz's `dot` binary, so
-that has to be on the system as well as the `pydot` package pip installs:
-
-```bash
-sudo apt install graphviz
-```
 
 ---
 
@@ -284,7 +276,7 @@ Key libraries used:
 - [RamanSPy](https://github.com/bagheria-lab/ramanspy) - Raman data structures, NMF, preprocessing pipelines
 - [scikit-learn](https://scikit-learn.org/) - PCA, StandardScaler
 - [PySptools](https://pysptools.sourceforge.io/) - NWHFC virtual dimensionality
-- [Keras](https://keras.io/) - CNN implementation
+- [PyTorch](https://pytorch.org/) - CNN implementation, the framework the paper is written in
 - [MLflow](https://mlflow.org/) - run tracking, from the optional `[tracking]` extra
 - [NumPy](https://numpy.org/) - numerical operations
 

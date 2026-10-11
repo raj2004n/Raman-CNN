@@ -9,8 +9,8 @@ The input length is the setting that matters most here. It decides how long a sp
 is made before it reaches the network: the measured intensities are interpolated onto
 an axis of that many points running from ``x_min`` to ``x_max``. Nothing recorded it
 before, so the predicting script carried its own value and a model trained for one
-length could be loaded by code that built spectra of another. Keras accepts either, so
-the mistake was invisible.
+length could be loaded by code that built spectra of another. A convolution accepts
+either length, so the mistake was invisible.
 
 A manifest also carries what a *replay* needs: the seed, the dataset it was trained on
 and digests of that dataset's contents and of the order its files were read in, and the
@@ -32,18 +32,27 @@ from datetime import datetime
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 
-import keras
 import numpy as np
+import torch
+from torch import nn
 
 from src import paths
+from src.config import cnn_config
+from src.cnn.model import MODELS
 
-#: File names inside a run directory. ``model.keras`` already contains the weights,
-#: so there is no separate weights file to keep in step with it.
+#: File names inside a run directory. ``model.pt`` holds the weights under the architecture
+#: the manifest records, so there is no separate weights file to keep in step with it and no
+#: pickled class definition either: the record names the settings and this repository holds the
+#: builder.
 MANIFEST_NAME = "run.json"
-MODEL_NAME = "model.keras"
+MODEL_NAME = "model.pt"
+#: The model file runs were written with before the network was rebuilt in another framework.
+#: Nothing loads one, since the weights are only half of what a model is and the other half was
+#: the framework. The name is here so a directory holding one can be recognised, and the reason
+#: it cannot be used said out loud rather than reported as a missing file.
+LEGACY_MODEL_NAME = "model.keras"
 ENCODER_NAME = "label_encoder.pkl"
 TRAINING_CURVES_NAME = "training_curves.png"
-MODEL_PLOT_NAME = "model_plot.png"
 
 RUNS_DIRNAME = "runs"
 
@@ -54,8 +63,7 @@ RUNS_DIRNAME = "runs"
 #: called. The names are the ones ``pyproject.toml`` declares, and a test asserts the two
 #: lists agree, so a dependency added to one cannot go unrecorded by the other.
 RECORDED_PACKAGES = (
-    "keras",
-    "tensorflow",
+    "torch",
     "numpy",
     "scipy",
     "scikit-learn",
@@ -65,7 +73,6 @@ RECORDED_PACKAGES = (
     "pyyaml",
     "matplotlib",
     "pandas",
-    "pydot",
 )
 
 #: Read size when digesting a dataset file. Large enough that the 81 MB dataset is a
@@ -188,27 +195,64 @@ def model_architecture(model):
     What the layers were asked to be is a config. This is what they came out as, and the
     shapes are the part a config cannot state, since they follow from the input length. The
     layer list and the parameter count are what identify the network a run holds, so they are
-    recorded here rather than left to the diagram a run also writes, which is a picture and
+    recorded here rather than left to the diagram a run used to write, which is a picture and
     can be neither searched nor diffed.
 
+    The rows come from one forward pass of a dummy spectrum with a recording hook on every
+    layer, because a torch model is a tree of containers that hold no shape of their own: the
+    hook is the one place a layer's output is visible, and it reports the shape the layer
+    actually produced. Containers are left out, so a row is a layer the same way it was when
+    the layers were read off the model directly. The leading axis is written as None rather
+    than as the single dummy spectrum that was passed, since a layer's shape in the record is
+    a shape for any number of spectra.
+
     Args:
-        model: A built Keras model, the one ``save_run`` is writing.
+        model: A built ``RamanCnnLiu``, the one ``save_run`` is writing.
 
     Returns:
         dict: The model's name, its total parameter count, and its layers in the order they
         run, each with its name, its class, its output shape and its parameter count.
     """
+    shapes = {}
+    handles = [
+        layer.register_forward_hook(
+            lambda layer, inputs, output, name=name: shapes.__setitem__(
+                name, (None, *(int(size) for size in output.shape[1:]))
+            )
+        )
+        for name, layer in model.named_modules()
+        if name and not isinstance(layer, nn.Sequential)
+    ]
+
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            model(torch.zeros(
+                1, model.input_size, 1, dtype=torch.float32,
+                device=next(model.parameters()).device,
+            ))
+    finally:
+        for handle in handles:
+            handle.remove()
+        model.train(was_training)
+
     layers = []
-    for layer in model.layers:
-        shape = [None if size is None else int(size) for size in layer.output.shape]
+    for name, layer in model.named_modules():
+        if not name or isinstance(layer, nn.Sequential):
+            continue
         layers.append({
-            "name": layer.name,
+            "name": name,
             "class": type(layer).__name__,
-            "output_shape": shape,
-            "params": int(layer.count_params()),
+            "output_shape": list(shapes.get(name, ())),
+            "params": int(sum(parameter.numel() for parameter in layer.parameters(recurse=False))),
         })
 
-    return {"model": model.name, "total_params": int(model.count_params()), "layers": layers}
+    return {
+        "model": model.name,
+        "total_params": int(sum(parameter.numel() for parameter in model.parameters())),
+        "layers": layers,
+    }
 
 
 @dataclass(frozen=True)
@@ -352,13 +396,13 @@ def latest_run(root=None):
     return run_directory(names[0], root) if names else None
 
 
-def check_model_input_length(manifest, model_input_shape):
+def check_model_input_length(manifest, model_input_size):
     """Confirms a manifest and a model agree on how long a spectrum is.
 
     Args:
         manifest (RunManifest): The manifest that came with the model.
-        model_input_shape (tuple | None): The shape the model declares, as
-            ``model.input_shape``, for example ``(None, 2000, 1)``.
+        model_input_size (int | None): The number of points the model was built for, which
+            the model file itself records, or None when it does not say.
 
     Raises:
         ValueError: The model expects a different number of points per spectrum than
@@ -366,16 +410,14 @@ def check_model_input_length(manifest, model_input_shape):
             the network will accept whatever length it is handed, so a mismatch
             produces predictions from a model applied outside its training geometry.
     """
-    if model_input_shape is None:
-        raise ValueError("the model does not declare an input shape, so the manifest cannot be checked")
-
-    # A convolutional model declares (batch, points, channels); a dense one declares
-    # (batch, points).
-    actual = model_input_shape[1] if len(model_input_shape) == 3 else model_input_shape[-1]
-    if int(actual) != int(manifest.input_size):
+    if model_input_size is None:
         raise ValueError(
-            f"the model expects {int(actual)} points per spectrum but {MANIFEST_NAME} says "
-            f"{int(manifest.input_size)}, so the model and the manifest do not belong together"
+            "the model does not declare an input length, so the manifest cannot be checked"
+        )
+    if int(model_input_size) != int(manifest.input_size):
+        raise ValueError(
+            f"the model expects {int(model_input_size)} points per spectrum but {MANIFEST_NAME} "
+            f"says {int(manifest.input_size)}, so the model and the manifest do not belong together"
         )
 
 
@@ -414,7 +456,7 @@ def save_run(directory, config, model, encoder, metrics=None, folds=None, mlflow
             that comes from a setting is read out of it, so the record cannot disagree
             with what was trained: there is one object rather than two lists that have to
             be kept in step.
-        model: The trained Keras model. Its architecture is described from the model itself,
+        model: The trained ``RamanCnnLiu``. Its architecture is described from the model itself,
             so the layer list in the record is the one that was built rather than a second
             reading of the settings it was built from.
         encoder: The fitted ``LabelEncoder`` that maps predictions back to minerals.
@@ -461,7 +503,17 @@ def save_run(directory, config, model, encoder, metrics=None, folds=None, mlflow
         architecture=model_architecture(model),
     )
 
-    model.save(directory / MODEL_NAME)
+    # The weights travel with the length and the class count they were built for, so a model
+    # file copied in from another run is caught against the manifest instead of being loaded
+    # into a network of the wrong shape.
+    torch.save(
+        {
+            "state_dict": model.state_dict(),
+            "input_size": int(model.input_size),
+            "num_classes": int(model.num_classes),
+        },
+        directory / MODEL_NAME,
+    )
     with open(directory / ENCODER_NAME, "wb") as handle:
         pickle.dump(encoder, handle)
     (directory / MANIFEST_NAME).write_text(manifest.to_json())
@@ -472,6 +524,10 @@ def save_run(directory, config, model, encoder, metrics=None, folds=None, mlflow
 def load_run(directory):
     """Loads a run directory and checks that its parts agree with each other.
 
+    The model is rebuilt from the architecture the manifest records and the weights it holds
+    are loaded into it, which is why a run directory is a record of settings as well as of
+    numbers: the weights say nothing on their own about the network they were trained in.
+
     Args:
         directory (str | Path): A directory written by ``save_run``.
 
@@ -480,7 +536,10 @@ def load_run(directory):
 
     Raises:
         FileNotFoundError: The directory holds no manifest, so it is not a run.
-        ValueError: The model and the manifest disagree about the input length.
+        ValueError: The directory holds a model written by a framework this project no longer
+            builds with, the manifest records no architecture to rebuild one from, the
+            architecture is not one this project builds, or the model and the manifest
+            disagree about the input length.
     """
     directory = Path(directory)
     manifest_path = directory / MANIFEST_NAME
@@ -492,8 +551,42 @@ def load_run(directory):
         )
 
     manifest = RunManifest.from_json(manifest_path.read_text())
-    model = keras.models.load_model(directory / MODEL_NAME)
-    check_model_input_length(manifest, model.input_shape)
+
+    # A directory holding only the older model file gets said plainly rather than reported as a
+    # file that is not there: the run is intact as a record and the model in it is not loadable,
+    # and only one of those is worth acting on.
+    if not (directory / MODEL_NAME).is_file() and (directory / LEGACY_MODEL_NAME).is_file():
+        raise ValueError(
+            f"{directory} holds a model saved as {LEGACY_MODEL_NAME}, which was written before "
+            f"the network was rebuilt in another framework. The weights in it can only be read "
+            f"back by the framework that wrote them, so this run has to be trained again to be "
+            f"predicted from. Its {MANIFEST_NAME} is unchanged and still readable."
+        )
+
+    name = manifest.config.get("model")
+    if name not in MODELS:
+        raise ValueError(
+            f"this run was built by the {name!r} architecture, which this project no longer "
+            f"builds, so the network in {MODEL_NAME} cannot be rebuilt; the architectures it "
+            f"builds are {', '.join(sorted(MODELS))}"
+        )
+    architecture = manifest.config.get("architecture")
+    if not architecture:
+        raise ValueError(
+            f"{manifest_path.name} records no architecture, so the network in {MODEL_NAME} "
+            f"cannot be rebuilt to load its weights into"
+        )
+
+    # Predicting is done on the processor: a run is loaded to classify a map, which is one pass
+    # over spectra that are read from disk a row at a time, and a map's worth of pixels does not
+    # pay for a transfer to a card and back.
+    checkpoint = torch.load(directory / MODEL_NAME, map_location="cpu", weights_only=True)
+    check_model_input_length(manifest, checkpoint.get("input_size"))
+    model = MODELS[name](
+        int(checkpoint["num_classes"]), int(manifest.input_size), cnn_config(architecture)
+    )
+    model.load_state_dict(checkpoint["state_dict"])
+    model.eval()
 
     with open(directory / ENCODER_NAME, "rb") as handle:
         encoder = pickle.load(handle)

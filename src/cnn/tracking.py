@@ -165,12 +165,13 @@ class TrackedRun:
         two share.
 
         Args:
-            histories (Sequence): What each fold's ``model.fit`` returned, in fold order.
+            histories (Sequence[dict]): One entry per fold, in fold order, each mapping a curve's
+                name to one value per epoch.
         """
         if not self.tracked:
             return
         for number, history in enumerate(histories, start=1):
-            for key, values in history.history.items():
+            for key, values in history.items():
                 for step, value in enumerate(values):
                     self._mlflow.log_metric(f"fold{number}_{key}", float(value), step=step)
 

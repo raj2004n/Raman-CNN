@@ -17,11 +17,9 @@ dependencies = [
     "pysptools>=0.15,<0.16",
     # Reads the settings files under configs/, so every entry point needs it.
     "pyyaml>=6,<7",
-    "keras>=3.10,<4",
-    # Required without being imported: Keras draws its layers through whichever backend
-    # is installed, and train.py calls keras.utils.plot_model, which needs pydot.
-    "tensorflow>=2.20,<2.21",
-    "pydot>=4.0,<5",
+    # Builds, trains and scores the convolutional model. The CUDA wheels it pulls in are
+    # the reason an install is large, so it is worth knowing it is not optional.
+    "torch>=2.10,<3",
 ]
 
 [project.optional-dependencies]
@@ -41,12 +39,10 @@ web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 # artifacts/ precisely so that tracking a run needs no server. A 3.x install would have
 # to be pointed at a database or told to opt out of that check.
 tracking = ["mlflow>=2.16,<3"]
-# What running a notebook needs that the framework does not. notebooks/test_nn.py is the
-# only file in the tree that imports torch, and keeping it out of the list above keeps the
-# CUDA wheels torch pulls in out of an ordinary install. The three jupyter packages are
-# what executes a notebook to a file with its outputs in it; a front end for editing one
-# interactively is left to whoever is reading it.
-notebooks = ["torch>=2.10", "nbformat>=5.10,<6", "nbclient>=0.10,<1", "ipykernel>=6.29,<8"]
+# What running a notebook needs that the framework does not. The three jupyter packages
+# are what executes a notebook to a file with its outputs in it; a front end for editing
+# one interactively is left to whoever is reading it.
+notebooks = ["nbformat>=5.10,<6", "nbclient>=0.10,<1", "ipykernel>=6.29,<8"]
 
 [build-system]
 requires = ["setuptools>=68"]

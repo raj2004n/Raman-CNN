@@ -17,9 +17,11 @@ import time
 from dataclasses import dataclass, replace
 
 import numpy as np
-from keras.utils import plot_model, set_random_seed, to_categorical
+import torch
 from sklearn.preprocessing import LabelEncoder
 from sklearn.utils.class_weight import compute_class_weight
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
 
 from src import logs
 from src.config import TrainConfig, load_train
@@ -30,11 +32,15 @@ from src.cnn.cnn_preprocessing import (
     stratified_folds,
     validation_split,
 )
-from src.cnn.evaluate import EpochTimer, class_scores, held_out_callbacks, show_results
-from src.cnn.model import MODELS
+from src.cnn.evaluate import EarlyStop, Plateau, class_scores, show_results
+from src.cnn.model import MODELS, build_optimizer, resolve_device
 from src.data.rruff import load_archive, mineral, prune_small_classes, select_for_training, substance
 
-logger = logging.getLogger(__name__)
+#: Named rather than taken from ``__name__``, which is ``"__main__"`` when this module is the
+#: entry point and so sits outside the ``src`` logger that ``logs.configure`` puts its handler
+#: on: a fit started from the command line would report nothing. Imported, as it is in a browser
+#: job, the two names are the same.
+logger = logging.getLogger("src.cnn.train")
 
 
 @dataclass
@@ -50,7 +56,7 @@ class Fold:
     number: int
     test_index: np.ndarray
     model: object
-    history: object
+    history: dict
     test_loss: float
     test_accuracy: float
     epochs_run: int
@@ -61,6 +67,46 @@ class Fold:
     class_balance: dict
     seconds: float
     epoch_seconds: list
+
+
+def _seed_the_fold(seed):
+    """Puts the generators a fold draws from into a state the run's seed decides.
+
+    The folds are fitted one after another, so the second fold's initial weights would
+    otherwise be drawn from wherever the first fold's training left the process: the run
+    would repeat only if every fold before it ended in the same state, which they do not,
+    since each ends itself on its own validation loss. Seeding immediately before the model
+    is built is what makes a fold a fit of the run's recipe rather than a continuation of the
+    fold before it.
+
+    The draws that matter here are the network's initial weights, which come from torch's own
+    generator. The deterministic flags are set beside the seed because a convolution may pick
+    its reduction order at run time and return a slightly different sum for the same input:
+    asking for the reproducible kernels is what keeps a repeat of a run close to its first
+    result, though the arithmetic itself is not promised to be bit for bit the same.
+    """
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+def _score(model, spectra, labels, criterion, device):
+    """A model's loss and accuracy over spectra it is not being trained on.
+
+    Both are pooled over the whole set rather than averaged over its batches, so the last
+    short batch counts for what it holds rather than for as much as a full one. The model is
+    left in evaluation mode, which is what the caller wants next whichever it is: dropout is
+    left out of these numbers, and the epoch loop says when it is training again.
+    """
+    model.eval()
+    with torch.no_grad():
+        logits = model(spectra.to(device))
+        expected = labels.to(device)
+        loss = float(criterion(logits, expected))
+        accuracy = float((logits.argmax(dim=1) == expected).float().mean())
+    return loss, accuracy
 
 
 def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, rng,
@@ -117,7 +163,7 @@ def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, 
     # where ``cfg.epochs`` is the schedule rather than a cap.
     watched = len(validation_index) > 0
 
-    y_test = to_categorical(encoder.transform(y_test_labels), num_classes)
+    y_test_integers = encoder.transform(y_test_labels)
     y_fit_labels = y_train_labels[fit_index]
 
     # Rows are taken out of the standardised set rather than standardising each part on its own,
@@ -144,21 +190,29 @@ def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, 
         min_resample_points=cfg.min_resample_points,
     )
 
-    # The network's initial weights are drawn when the layers are built, and Keras takes those
-    # draws from its own global state, so this is the one setting a run cannot pass down as an
-    # argument. The fold's number goes into the seed so that the folds are not one fit repeated,
-    # and it comes off the run's seed so that the whole run still repeats from a single number.
-    set_random_seed(cfg.seed + number)
+    # The network's initial weights are drawn from torch's own generator as the layers are
+    # built, so they are drawn from no seed unless one is set here. The fold's number goes into
+    # the seed so that the folds are not one fit repeated, and it comes off the run's seed so
+    # that the whole run still repeats from a single number.
+    _seed_the_fold(cfg.seed + number)
+    device = resolve_device()
     model = MODELS[cfg.model](num_classes, cfg.input_size, cfg.architecture)
-    model.summary()
+    model.to(device)
+
+    # The device is logged by name at every fold. A machine whose driver cannot be reached still
+    # has torch, and a run that fell back to the processor is roughly thirty times slower per
+    # step without anything else about it looking different.
+    logger.info(
+        "Fold %s: %s parameters, training on %s, watching %s spectra",
+        number + 1, sum(parameter.numel() for parameter in model.parameters()), device,
+        len(validation_index),
+    )
 
     # create a class array of ints, since classes are labelled as string
     classes_array = np.arange(num_classes)
     y_all_integers = encoder.transform(y_all_labels)
     class_weights = compute_class_weight(class_weight='balanced', classes=classes_array, y=y_all_integers)
     class_weight_dict = dict(enumerate(class_weights))
-
-    y_all = to_categorical(y_all_integers, num_classes)
 
     # How this fold's split balanced the classes, and how much data each class brought to its
     # fit. The weights are computed here rather than read from the config, so two runs over
@@ -188,43 +242,117 @@ def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, 
         "n_augmented": int(len(x_all)),
     }
 
-    timer = EpochTimer()
-    callbacks = [timer]
-    fit_kwargs = {}
+    # The fit is optimised against the class-weighted loss and measured by the unweighted one.
+    # The balancing is the fit's, not the measurement's: the slice it watches and the spectra it
+    # is scored on are read as the classes fell, so weighting either would move every validation
+    # loss, and with it the learning rate drops, the stop and the best epoch. A class the archive
+    # holds few of would otherwise be made to look as cheap to get wrong as the largest one.
+    weights = torch.tensor(class_weights, dtype=torch.float32, device=device)
+    criterion = nn.CrossEntropyLoss(weight=weights)
+    measure = nn.CrossEntropyLoss()
+
+    optimizer = build_optimizer(model, cfg.architecture)
+    plateau = Plateau(optimizer, cfg) if watched else None
+    stop = EarlyStop(cfg.early_stop_patience, cfg.min_delta) if watched else None
+
+    # The batching order is drawn from a generator of its own, seeded from the run's seed and
+    # the fold's number like everything else the fold draws. Left to the process-wide generator
+    # it would make the fit depend on whatever ran before it, and a repeat of the run would
+    # visit the spectra in a different order.
+    loader = DataLoader(
+        TensorDataset(
+            torch.as_tensor(x_all, dtype=torch.float32),
+            torch.as_tensor(y_all_integers, dtype=torch.long),
+        ),
+        batch_size=cfg.batch_size,
+        shuffle=True,
+        generator=torch.Generator().manual_seed(cfg.seed + number),
+    )
+    validation_spectra = torch.as_tensor(x_validation, dtype=torch.float32)
+    validation_labels = torch.as_tensor(validation_integers, dtype=torch.long)
+
+    history = {"loss": [], "accuracy": []}
     if watched:
-        callbacks.extend(held_out_callbacks(cfg))
-        fit_kwargs["validation_data"] = (
-            x_validation, to_categorical(validation_integers, num_classes),
-        )
+        history["val_loss"] = []
+        history["val_accuracy"] = []
     else:
         logger.info(
             "Fold %s: no class can spare a spectrum, so the fit is given nothing to watch",
             number + 1,
         )
 
+    epoch_seconds = []
     started = time.monotonic()
-    history = model.fit(
-        x_all, y_all,
-        epochs=cfg.epochs,
-        class_weight=class_weight_dict,
-        callbacks=callbacks,
-        **fit_kwargs,
-        )
+    for epoch in range(cfg.epochs):
+        epoch_started = time.monotonic()
+        model.train()
+        running_loss = 0.0
+        correct = 0
+        seen = 0
+        for batch_spectra, batch_labels in loader:
+            batch_spectra = batch_spectra.to(device)
+            batch_labels = batch_labels.to(device)
+            optimizer.zero_grad()
+            logits = model(batch_spectra)
+            loss = criterion(logits, batch_labels)
+            loss.backward()
+            optimizer.step()
+            # A batch's loss is weighted by how many spectra it held, so the epoch's mean is over
+            # the spectra rather than over the batches: a last batch a third full would otherwise
+            # count for as much as a full one.
+            running_loss += float(loss.detach()) * len(batch_labels)
+            correct += int((logits.argmax(dim=1) == batch_labels).sum())
+            seen += len(batch_labels)
+        history["loss"].append(running_loss / seen)
+        history["accuracy"].append(correct / seen)
+
+        stopped = False
+        if watched:
+            validation_loss, validation_accuracy = _score(
+                model, validation_spectra, validation_labels, measure, device
+            )
+            history["val_loss"].append(validation_loss)
+            history["val_accuracy"].append(validation_accuracy)
+            # The rate is dropped first and the fit asked whether to stop second, which is the
+            # order the two were stepped in before: an epoch that earns both a drop and a stop is
+            # the last epoch either way, and the drop is what the run's record shows it trained
+            # through.
+            plateau.step(validation_loss)
+            stopped = stop.step(validation_loss, model, epoch)
+        epoch_seconds.append(time.monotonic() - epoch_started)
+        if stopped:
+            logger.info(
+                "Fold %s: the watched loss stopped improving, ending at epoch %s of %s",
+                number + 1, epoch + 1, cfg.epochs,
+            )
+            break
     seconds = time.monotonic() - started
 
-    # The fit is stopped by the loss on the slice it watches, and it keeps the weights of the
-    # best epoch on that slice, so how long it ran is a fact of this fold and not of its config:
-    # ``cfg.epochs`` is only the cap. Neither the epoch count nor the best epoch can be
-    # recovered from the config afterwards, so both are recorded beside the score.
-    epochs_run = len(history.history["loss"])
-    best_epoch = int(np.argmin(history.history["val_loss"])) if watched else None
+    # The weights of the best epoch go back into the model whether the fit stopped early or ran
+    # its epoch cap out, so the model that is scored and saved is the one the fold's best epoch
+    # describes either way. They are held on the processor: a second copy of the model on the
+    # card is memory the fit has better uses for, and the copy is read back once.
+    if stop is not None:
+        stop.restore(model)
+
+    # The fit is stopped by and keeps the weights of the epoch with the lowest loss on the slice
+    # it watches, so how long it ran is a fact of this fold and not of its config: ``cfg.epochs``
+    # is only the cap. Neither the epoch count nor the best epoch can be recovered from the
+    # config afterwards, so both are recorded beside the score.
+    epochs_run = len(history["loss"])
+    best_epoch = int(np.argmin(history["val_loss"])) if watched else None
     logger.info(
         "Fold %s: fit ran %s epochs over %s spectra, best validation loss at %s",
         number + 1, epochs_run, len(x_all), best_epoch,
     )
 
-    test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=0)
-    y_predicted = encoder.inverse_transform(np.argmax(model.predict(x_test, verbose=0), axis=1))
+    # The fold's held-out spectra are put on the card once, rather than by every call that
+    # reads them: the model is there, and a network and its input have to be on the same one.
+    test_spectra = torch.as_tensor(x_test, dtype=torch.float32, device=device)
+    test_labels = torch.as_tensor(y_test_integers, dtype=torch.long, device=device)
+    test_loss, test_accuracy = _score(model, test_spectra, test_labels, measure, device)
+    probabilities = model.predict_proba(test_spectra)
+    y_predicted = encoder.inverse_transform(probabilities.argmax(axis=1))
 
     return Fold(
         number=number,
@@ -240,7 +368,7 @@ def _fit_fold(cfg, number, x_spectra, y_data, substances, encoder, num_classes, 
         counts=counts,
         class_balance=class_balance,
         seconds=seconds,
-        epoch_seconds=timer.epoch_seconds,
+        epoch_seconds=epoch_seconds,
     )
 
 
@@ -282,7 +410,7 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
     """
     if cfg.model not in MODELS:
         raise ValueError(
-            f"{cfg.model!r} is not an architecture this framework builds; "
+            f"{cfg.model!r} is not an architecture this project builds; "
             f"choose one of {', '.join(sorted(MODELS))}"
         )
 
@@ -423,7 +551,6 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
         class_balance = {str(fold.number + 1): fold.class_balance for fold in results}
 
         kept = results[saved_fold - 1]
-        plot_model(kept.model, to_file=run_dir / runs.MODEL_PLOT_NAME, show_shapes=True)
 
         # one directory per run, so the settings, the seed and the dataset travel with the
         # model instead of having to be remembered when predicting or when defending a number
@@ -445,11 +572,10 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
 
         # The tracked copy is filled in last, once the run directory holds everything: the
         # curves exist only now, and the data digests and the architecture are read out of
-        # the manifest rather than measured a second time. The model diagram stays in the run
-        # directory: it is the largest of the files a run writes, and the layer list it draws
-        # travels in the architecture instead. The remaining calls carry facts the directory
-        # does not: how each fold's split balanced the classes, what the model scored class by
-        # class over every fold pooled, which spectra were held out, and how long the fits took.
+        # the manifest rather than measured a second time. The remaining calls carry facts the
+        # directory does not: how each fold's split balanced the classes, what the model scored
+        # class by class over every fold pooled, which spectra were held out, and how long the
+        # fits took.
         tracked.log_history(histories)
         tracked.log_metrics(metrics)
         tracked.log_manifest(manifest)
@@ -521,6 +647,12 @@ def parse_args(argv=None):
         type=int,
         default=base.epochs,
         help="most epochs the fit may run; the validation loss ends it sooner.",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=base.batch_size,
+        help="spectra one gradient step of the fit reads.",
     )
     parser.add_argument(
         "--validation-fraction",
@@ -637,6 +769,7 @@ def main(argv=None):
         x_max=args.x_max,
         folds=args.folds,
         epochs=args.epochs,
+        batch_size=args.batch_size,
         validation_fraction=args.validation_fraction,
         lr_drop_factor=args.lr_drop_factor,
         lr_patience=args.lr_patience,

@@ -118,7 +118,7 @@ def test_a_run_without_mlflow_is_inert(monkeypatch, caplog):
     with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         assert tracked.tracked is False
         assert tracked.run_id is None
-        tracked.log_history([types.SimpleNamespace(history={"loss": [1.0]})])
+        tracked.log_history([{"loss": [1.0]}])
         tracked.log_metrics({"test_loss": 0.5})
         tracked.log_manifest(types.SimpleNamespace())
         tracked.log_data({"n_folds": 2}, {"1": {"quartz": {}}})
@@ -245,8 +245,8 @@ def test_the_history_is_logged_one_epoch_at_a_time(fake_mlflow):
     different numbers of epochs and one key would have the later fold overwrite the earlier one
     at every epoch the two share.
     """
-    first = types.SimpleNamespace(history={"loss": [1.0, 0.5], "accuracy": [0.2, 0.8]})
-    second = types.SimpleNamespace(history={"loss": [0.9], "accuracy": [0.3]})
+    first = {"loss": [1.0, 0.5], "accuracy": [0.2, 0.8]}
+    second = {"loss": [0.9], "accuracy": [0.3]}
 
     with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_history([first, second])
@@ -330,7 +330,7 @@ def test_the_architecture_of_the_built_model_is_uploaded_from_the_manifest(fake_
 
 def test_the_package_versions_are_uploaded_from_the_manifest(fake_mlflow):
     """A version per package outgrows the tag budget, so the mapping goes up as one artifact."""
-    versions = {"keras": "3.0.0", "numpy": "2.0.0"}
+    versions = {"torch": "2.10.0", "numpy": "2.0.0"}
     manifest = runs.RunManifest(
         name="run_a",
         created="2026-10-09T12:00:00",
@@ -420,7 +420,7 @@ def test_the_named_files_are_uploaded_and_a_missing_one_is_skipped(fake_mlflow, 
     first.write_text(json.dumps({"name": "run_a"}))
     second = tmp_path / "training_curves.png"
     second.write_bytes(b"png")
-    missing = tmp_path / "model_plot.png"
+    missing = tmp_path / "a_file_the_run_never_wrote.png"
 
     with tracking.run(TRAIN_CONFIG, "run_a") as tracked:
         tracked.log_files([first, second, missing])

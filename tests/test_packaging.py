@@ -62,8 +62,8 @@ def _allowed_dependencies():
     """Everything the shipped code may import: the core list plus the extras it reaches for.
 
     Only the extras the shipped code actually uses are named here. ``notebooks`` is left
-    out deliberately, since it holds torch for a notebook that is not part of the
-    framework, and naming it would let an import of it under ``src/`` go unnoticed.
+    out deliberately, since what it holds is what executes a notebook rather than part of
+    the framework, and naming it would let an import of one under ``src/`` go unnoticed.
     """
     extras = _optional_dependencies()
     return set(_declared_dependencies()) | set(extras["web"]) | set(extras["tracking"])
@@ -127,21 +127,26 @@ def test_the_import_check_would_notice_a_missing_dependency(monkeypatch, tmp_pat
 def test_the_declared_dependencies_are_what_an_import_reaches():
     """The other direction: a declared name that nothing imports has to be justified.
 
-    ``tensorflow`` is the Keras backend and ``pydot`` is what ``keras.utils.plot_model``
-    imports internally, so both are required without appearing in an import statement.
-    Every other declared name is imported directly by the package or its entry points,
-    which is what stops a name being declared out of habit.
+    Every declared name is imported directly by the package or its entry points, which is
+    what stops a name being declared out of habit. The framework that trained the model
+    before the port was reached through a package that imported its backend and its
+    diagramming library internally, so those two were declared without appearing anywhere
+    in the tree; neither is declared now.
     """
-    required_without_being_imported = {"tensorflow", "pydot"}
     imported = _imported_distributions(REPO_ROOT)
 
-    assert set(_declared_dependencies()) - imported == required_without_being_imported
+    assert set(_declared_dependencies()) - imported == set()
 
 
-def test_torch_is_not_a_core_dependency():
-    """One notebook imports torch; the framework does not. It belongs in an extra."""
-    assert "torch" not in _declared_dependencies()
-    assert "torch" in _optional_dependencies()["notebooks"]
+def test_the_model_is_trained_through_a_declared_dependency():
+    """The framework the model is built and fitted in is imported under ``src/`` directly."""
+    declared = _declared_dependencies()
+
+    assert "torch" in declared
+    assert "keras" not in declared
+    assert "tensorflow" not in declared
+    assert "keras" not in _optional_dependencies()["notebooks"]
+    assert "tensorflow" not in _optional_dependencies()["notebooks"]
 
 
 def test_mlflow_is_not_a_core_dependency():

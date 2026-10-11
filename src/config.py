@@ -117,11 +117,11 @@ class CnnConfig:
     ``conv_filters``, ``conv_kernel_sizes``, ``strides`` and ``paddings`` carry one entry
     per convolutional block, so the four are the same length and a run whose file disagrees
     is refused rather than built short. ``strides`` is the step the kernel takes along the
-    axis and ``paddings`` what Keras is given for the ends, either ``"valid"``, ``"same"``
-    or a number of points. ``bias`` reaches the bias term of every convolutional and dense
-    layer. The shipped values for all three are the framework's defaults, so the default
-    model is the one the earlier literal built; a non-default value changes the output
-    lengths and the parameter count.
+    axis and ``paddings`` what the convolution is given for the ends, either ``"valid"``,
+    ``"same"`` or a number of points. ``bias`` reaches the bias term of every convolutional
+    and dense layer. The shipped values for all three are the framework's defaults, so the
+    default model is the one the earlier literal built; a non-default value changes the
+    output lengths and the parameter count.
 
     ``initializer_variance`` is a variance, and the initialiser is built with its
     square root as the standard deviation.
@@ -202,12 +202,14 @@ class TrainConfig:
     ``epochs`` is the cap rather than the schedule. The fit watches a slice of its own
     training half and ends itself when the loss on that slice stops improving, which is the
     paper's protocol, so the test spectra still score the finished model and never decide how
-    long it trains. ``validation_fraction`` is the share of the training half the slice takes,
-    drawn class by class so both sides carry every class; the paper's five folds each hold out
-    a fifth, which is where the shipped fifth comes from, though the paper states no share for
-    this purpose. ``lr_drop_factor`` and ``lr_patience`` are the paper's 0.7 and three epochs,
-    and ``early_stop_patience`` its five. ``min_delta`` is how far the loss has to fall to
-    count as an improvement, which the paper leaves unstated and which therefore requires
+    long it trains. ``batch_size`` is how many spectra one gradient step reads, and it is a
+    setting rather than whatever the framework does by default because the batches are part of
+    what a run repeats from its seed. ``validation_fraction`` is the share of the training half
+    the slice takes, drawn class by class so both sides carry every class; the paper's five folds
+    each hold out a fifth, which is where the shipped fifth comes from, though the paper states
+    no share for this purpose. ``lr_drop_factor`` and ``lr_patience`` are the paper's 0.7 and
+    three epochs, and ``early_stop_patience`` its five. ``min_delta`` is how far the loss has to
+    fall to count as an improvement, which the paper leaves unstated and which therefore requires
     nothing at all.
 
     The augmentation is five transforms. ``n_shift``, ``n_noise``, ``n_amplitude``,
@@ -256,6 +258,7 @@ class TrainConfig:
     x_max: float
     folds: int
     epochs: int
+    batch_size: int
     validation_fraction: float
     lr_drop_factor: float
     lr_patience: int
@@ -402,11 +405,25 @@ def load_train(path=None) -> TrainConfig:
     return _build(TrainConfig, _read(file), _project_of(file))
 
 
+def cnn_config(architecture) -> CnnConfig:
+    """One architecture block as a ``CnnConfig``, for a stored record read back.
+
+    A run records the architecture it built as the mapping of this config's fields, so the
+    record is what a model loaded from that run is built from. Reading it back here rather
+    than in the loader keeps the tuple coercion and the missing-field check beside the rest
+    of the settings handling, and means a record written by an older version of this project
+    fails on a setting it is missing rather than on a model that was built wrong.
+
+    Raises:
+        ValueError: The mapping holds a name ``CnnConfig`` does not have, or leaves one of its
+            fields without a value.
+    """
+    return _build(CnnConfig, architecture, {"seed": PROJECT_SEED})
+
+
 @lru_cache(maxsize=None)
 def load_nmf(path=None) -> NmfConfig:
     """The decomposition's settings, from the ``nmf`` block of a job file.
-
-    Args:
         path (str | Path | None): A job file to read instead of ``configs/unmix.yaml``.
     """
     file = _job_file("unmix", path)

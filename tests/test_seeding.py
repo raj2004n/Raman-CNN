@@ -5,7 +5,7 @@ training part the fit watches, the shift, the proportional noise, the background
 additive noise, the points and interpolation order of every resampling, the mixing
 coefficient of every combination, and the network's initial weights. Everything but the
 weights is drawn from a generator built from the run's seed, so it is repeatable and can be
-tested by giving the same seed twice; the weights are drawn by Keras from its own global
+tested by giving the same seed twice; the weights come from the framework's own global
 state, so ``train`` seeds that too.
 
 The last test is the one that keeps this true: it reads the package's syntax tree and

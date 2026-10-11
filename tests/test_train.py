@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import types
 from contextlib import contextmanager
 from dataclasses import replace
 
 import numpy as np
 import pytest
 import ramanspy as rp
+import torch
 
 from src.config import CNN_CONFIG, TRAIN_CONFIG, CnnConfig, config_path
 from src.cnn import runs
@@ -33,12 +33,32 @@ OTHER_RANGE = (100.0, 900.0)
 #: different sizes and every count below would have to be written per fold.
 FIXTURE_FOLDS = 2
 
+#: A network small enough to fit in milliseconds on a processor, in the shape of the shipped
+#: one: three convolutional blocks, a wide dense layer with a tanh, a pool over it and a
+#: classifier. These tests run the training loop itself rather than a stand-in for it, so the
+#: network has to be real and cheap at once, and a fit of the shipped twenty million parameters
+#: over fifty epochs is neither. The shipped architecture's layer list and parameter count are
+#: pinned in ``test_model.py``, which is where a change to the network belongs.
+FIXTURE_ARCHITECTURE = replace(
+    CNN_CONFIG, conv_filters=(2, 2, 2), conv_kernel_sizes=(3, 3, 3), dense_units=8
+)
+
+#: Epochs a fixture fit runs for. Below the early-stop patience, so the stop cannot fire and
+#: every fold runs exactly this many epochs: a test that needs to know how long a fit ran reads
+#: a number rather than whatever the loss happened to do.
+FIXTURE_EPOCHS = 2
+
 
 def _cfg(**overrides):
-    """The shipped config with the fixture's dataset and fold count, and any test's own settings."""
-    return replace(
-        TRAIN_CONFIG, dataset=OTHER_DATASET, name="trial", folds=FIXTURE_FOLDS, **overrides
-    )
+    """The shipped config with the fixture's dataset, fold count, network and any test's own settings."""
+    fixture = {
+        "dataset": OTHER_DATASET,
+        "name": "trial",
+        "folds": FIXTURE_FOLDS,
+        "epochs": FIXTURE_EPOCHS,
+        "architecture": FIXTURE_ARCHITECTURE,
+    }
+    return replace(TRAIN_CONFIG, **{**fixture, **overrides})
 
 
 def test_importing_the_module_does_not_train_anything(monkeypatch):
@@ -70,6 +90,7 @@ def test_the_command_line_defaults_are_the_config_defaults():
     assert args.x_max == TRAIN_CONFIG.x_max
     assert args.folds == TRAIN_CONFIG.folds
     assert args.epochs == TRAIN_CONFIG.epochs
+    assert args.batch_size == TRAIN_CONFIG.batch_size
     assert args.validation_fraction == TRAIN_CONFIG.validation_fraction
     assert args.lr_drop_factor == TRAIN_CONFIG.lr_drop_factor
     assert args.lr_patience == TRAIN_CONFIG.lr_patience
@@ -91,7 +112,8 @@ def test_the_command_line_can_over_rule_every_default():
     args = train_module.parse_args(
         ["--dataset", OTHER_DATASET, "--folders", "fair_unoriented",
          "--input-size", "1200", "--x-min", "100", "--x-max", "900", "--folds", "3",
-         "--epochs", "5", "--validation-fraction", "0.3", "--lr-drop-factor", "0.6",
+         "--epochs", "5", "--batch-size", "64",
+         "--validation-fraction", "0.3", "--lr-drop-factor", "0.6",
          "--lr-patience", "4", "--early-stop-patience", "8", "--min-delta", "0.01",
          "--n-shift", "0", "--n-noise", "0",
          "--shift-samples", "4", "--noise-fraction", "0.05", "--seed", "4",
@@ -103,6 +125,7 @@ def test_the_command_line_can_over_rule_every_default():
     assert (args.input_size, args.x_min, args.x_max) == (1200, 100.0, 900.0)
     assert args.folds == 3
     assert args.epochs == 5
+    assert args.batch_size == 64
     assert args.validation_fraction == 0.3
     assert (args.lr_drop_factor, args.lr_patience) == (0.6, 4)
     assert (args.early_stop_patience, args.min_delta) == (8, 0.01)
@@ -131,37 +154,6 @@ def test_the_command_line_reads_the_settings_file_it_is_given(tmp_path):
     assert args.dataset == TRAIN_CONFIG.dataset, "a setting the file kept is unchanged"
 
 
-class _FakeModel:
-    """Stands in for the compiled model: records what it was fitted with."""
-
-    def __init__(self):
-        self.fitted = {}
-        self.scored = []
-        self.predicted = []
-
-    def summary(self):
-        return None
-
-    def fit(self, x, y, **kwargs):
-        self.fitted = {"x": x, "y": y, **kwargs}
-        # Keras writes a validation curve only when the fit was handed a set to watch, so the
-        # stand-in does the same: the run reads the two epoch counts off this history.
-        history = {"loss": [1.0, 0.5]}
-        if "validation_data" in kwargs:
-            history["val_loss"] = [1.2, 0.6]
-        return types.SimpleNamespace(history=history)
-
-    def evaluate(self, x, y, **kwargs):
-        self.scored.append({"x": x, "y": y, **kwargs})
-        return [0.25, 0.75]
-
-    def predict(self, x, **kwargs):
-        self.predicted.append({"x": x, **kwargs})
-        # The fixture holds two classes, so two columns of probabilities are enough for the
-        # argmax the training flow takes; they all point at the first class.
-        return np.tile([1.0, 0.0], (len(x), 1))
-
-
 class _FakeRunDir:
     """Stands in for the run directory: records that it was created, and joins paths."""
 
@@ -178,7 +170,7 @@ class _FakeRunDir:
 @pytest.fixture
 def training(monkeypatch):
     """Replaces every heavy step of a run and records what each one was given."""
-    recorded = {"run_dir": _FakeRunDir()}
+    recorded = {"run_dir": _FakeRunDir(), "monitors": []}
 
     def fake_archive(root, folders, pattern):
         recorded["archive"] = {"root": root, "folders": folders, "pattern": pattern}
@@ -205,11 +197,13 @@ def training(monkeypatch):
 
     monkeypatch.setattr(train_module, "select_for_training", fake_screen)
 
-    def fake_builder(name):
-        """Stands in for one architecture, recording which name was asked for.
+    def fake_builder(name, real_builder):
+        """Wraps one architecture, recording the arguments it was asked for.
 
-        One model per call, because a fold builds its own: a single stand-in handed back to
-        every fold would record only the last fold's fit and would hide a fold that never ran.
+        The builder is wrapped rather than replaced, because the loop that does the fitting is
+        the real one now and a stand-in model would leave it nothing to fit. One model per call,
+        because each fold builds its own: a single model handed back to every fold would record
+        only the last fold's fit and would hide a fold that never ran.
         """
 
         def build(num_classes, input_size, cfg=None):
@@ -217,13 +211,14 @@ def training(monkeypatch):
                 "num_classes": num_classes, "input_size": input_size, "model": name,
                 "arch": cfg,
             }
-            recorded.setdefault("models", []).append(_FakeModel())
-            return recorded["models"][-1]
+            model = real_builder(num_classes, input_size, cfg)
+            recorded.setdefault("models", []).append(model)
+            return model
 
         return build
 
-    for name in train_module.MODELS:
-        monkeypatch.setitem(train_module.MODELS, name, fake_builder(name))
+    for name, builder in list(train_module.MODELS.items()):
+        monkeypatch.setitem(train_module.MODELS, name, fake_builder(name, builder))
 
     def fake_standardise(spectra, target_length, x_min, x_max):
         recorded.setdefault("standardise", []).append(
@@ -248,12 +243,35 @@ def training(monkeypatch):
         return x, y
 
     monkeypatch.setattr(train_module, "build_augmented_dataset", fake_augment)
-    monkeypatch.setattr(train_module, "set_random_seed", lambda seed: recorded.setdefault("seeds", []).append(seed))
 
-    def fake_plot(model, **kwargs):
-        recorded["plotted"] = model
+    # The folds are fitted on the processor here, whatever the machine running the suite has,
+    # so a test does not wait on a card to be initialised for a network of a few hundred
+    # parameters. Which device a real run picks is asserted where it is resolved.
+    monkeypatch.setattr(train_module, "resolve_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(
+        train_module, "_seed_the_fold",
+        lambda seed: recorded.setdefault("seeds", []).append(seed),
+    )
 
-    monkeypatch.setattr(train_module, "plot_model", fake_plot)
+    # The two monitors a watched fit is driven by are recorded as they are built, so the
+    # settings the loop hands them can be read back rather than inferred from the curve.
+    real_plateau = train_module.Plateau
+
+    def recording_plateau(optimizer, cfg):
+        monitor = real_plateau(optimizer, cfg)
+        recorded["monitors"].append(monitor)
+        return monitor
+
+    monkeypatch.setattr(train_module, "Plateau", recording_plateau)
+
+    real_early_stop = train_module.EarlyStop
+
+    def recording_early_stop(patience, min_delta=0.0):
+        monitor = real_early_stop(patience, min_delta)
+        recorded["monitors"].append(monitor)
+        return monitor
+
+    monkeypatch.setattr(train_module, "EarlyStop", recording_early_stop)
 
     def fake_show(histories, metrics, save_path):
         recorded["curves"] = {
@@ -345,7 +363,9 @@ def test_a_run_takes_its_dataset_and_axis_from_the_config(training):
     assert training["augment"]["gaussian_sigma"] == 0.03
     assert training["augment"]["min_resample_points"] == 32
     assert training["model_args"]["input_size"] == 1200, "the model is built for the configured axis"
-    assert training["models"][-1].fitted["epochs"] == 5
+    assert all(
+        record["epochs_run"] == 5 for record in training["save_run"]["folds"]
+    ), "the epoch count is read from the config, and five is below the patience that would end a fit early"
 
 
 def test_the_augmentation_is_grouped_by_substance(training):
@@ -370,29 +390,38 @@ def test_the_fit_watches_a_slice_of_the_training_half(training):
 
     Handing the fit the held-out spectra let the stop choose how long it trained from the very
     spectra the accuracy is then reported on. What it watches now comes out of the fold's own
-    training part, so the two together are that whole part and the held-out spectra take no part
-    in the fit at all.
+    training part, and the two together are that whole part, so the held-out spectra take no
+    part in the fit at all.
     """
     cfg = _cfg(epochs=5, validation_fraction=0.2, lr_drop_factor=0.5, lr_patience=2,
                early_stop_patience=7, min_delta=0.01)
     train_module.train(cfg)
 
-    for model, record in zip(training["models"], training["save_run"]["folds"]):
-        fitted = model.fitted
+    histories = training["curves"]["histories"]
+    for history, record in zip(histories, training["save_run"]["folds"]):
         assert record["n_test"] == 8, "the fixture deals four spectra of each mineral into each fold"
-        assert fitted["x"].shape[0] + fitted["validation_data"][0].shape[0] == record["n_train"], (
+        assert record["n_fit"] + record["n_validation"] == record["n_train"], (
             "what the fit trains on and what it watches are the two parts of the fold's training set"
         )
-        assert fitted["epochs"] == 5, "the epoch count stays a cap rather than the schedule"
-
-        monitors = {type(callback).__name__: callback for callback in fitted["callbacks"]}
-        assert set(monitors) == {"EpochTimer", "ReduceLROnPlateau", "EarlyStopping"}, (
-            "the fit is stopped by the loss it watches and timed, and given nothing else"
+        assert len(history["loss"]) == record["epochs_run"] <= 5, (
+            "the epoch count stays a cap rather than the schedule"
         )
-        assert monitors["ReduceLROnPlateau"].factor == 0.5
-        assert monitors["ReduceLROnPlateau"].patience == 2
-        assert monitors["EarlyStopping"].patience == 7
-        assert monitors["EarlyStopping"].min_delta == 0.01
+        assert len(history["val_loss"]) == record["epochs_run"], (
+            "one validation loss per epoch, from the slice the fold watches"
+        )
+
+    monitors = training["monitors"]
+    assert {type(monitor).__name__ for monitor in monitors} == {"Plateau", "EarlyStop"}, (
+        "the fit is stopped by the loss it watches and its rate is scheduled by it, and nothing else"
+    )
+    assert len(monitors) == 2 * FIXTURE_FOLDS, "one of each per fold, so no fold is left unscheduled"
+
+    for plateau, stop in zip(monitors[0::2], monitors[1::2]):
+        assert (plateau.factor, plateau.patience, plateau.min_delta) == (0.5, 2, 0.01)
+        assert (stop.patience, stop.min_delta) == (7, 0.01)
+        assert plateau.optimizer.param_groups[0]["lr"] == pytest.approx(
+            cfg.architecture.learning_rate * plateau.factor ** plateau.drops
+        ), "the rate is scheduled on the optimiser the fold trains with, and by its factor alone"
 
 
 def test_a_fit_with_nothing_to_watch_runs_its_epoch_cap_in_full(training):
@@ -403,12 +432,12 @@ def test_a_fit_with_nothing_to_watch_runs_its_epoch_cap_in_full(training):
     """
     train_module.train(_cfg(validation_fraction=0.0, epochs=5))
 
-    for model, record in zip(training["models"], training["save_run"]["folds"]):
-        assert "validation_data" not in model.fitted
-        assert all(
-            isinstance(callback, train_module.EpochTimer) for callback in model.fitted["callbacks"]
-        )
-        assert model.fitted["epochs"] == 5
+    assert training["monitors"] == [], "nothing to watch, so nothing to read it with"
+
+    for history, record in zip(training["curves"]["histories"], training["save_run"]["folds"]):
+        assert "val_loss" not in history and "val_accuracy" not in history
+        assert len(history["loss"]) == 5, "with nothing to end it, the fit runs its cap in full"
+        assert record["epochs_run"] == 5
         assert record["best_epoch"] is None, "with no validation curve there is no best epoch on it to name"
 
 
@@ -428,20 +457,25 @@ def test_a_run_records_the_axis_and_length_it_trained_on(training):
     assert saved["config"].name == "trial"
     assert saved["config"].input_size == 1200
     assert (saved["config"].x_min, saved["config"].x_max) == OTHER_RANGE
-    assert saved["metrics"]["test_loss"] == 0.25
-    assert saved["metrics"]["test_accuracy"] == 0.75, (
+
+    metrics = saved["metrics"]
+    assert 0.0 <= metrics["test_accuracy"] <= 1.0 and metrics["test_loss"] > 0.0, (
         "the score has to be measured on the held-out spectra and travel with the run"
     )
-    assert saved["metrics"]["n_folds"] == FIXTURE_FOLDS
-    assert saved["metrics"]["test_accuracy_std"] == 0.0, (
-        "the stand-in scores every fold the same, so the spread over them is nothing"
-    )
-    assert saved["metrics"]["epochs_run"] == 4, (
+    assert metrics["n_folds"] == FIXTURE_FOLDS
+    assert metrics["test_accuracy"] == pytest.approx(
+        sum(record["test_accuracy"] for record in saved["folds"]) / FIXTURE_FOLDS
+    ), "the run's number is the mean over the folds, and the fold rows are what it was taken over"
+    assert metrics["test_accuracy_std"] >= 0.0
+    assert metrics["epochs_run"] == FIXTURE_FOLDS * FIXTURE_EPOCHS, (
         "how long the fits ran cannot be recovered from the config, so the run totals it"
     )
-    assert [record["best_epoch"] for record in saved["folds"]] == [1, 1], (
-        "which epoch each fold kept is a fact of that fold and sits in its own record"
-    )
+
+    for history, record in zip(training["curves"]["histories"], saved["folds"]):
+        assert record["best_epoch"] == int(np.argmin(history["val_loss"])), (
+            "which epoch each fold kept is a fact of that fold and sits in its own record"
+        )
+
     assert saved["mlflow_run_id"] == "mlflow-run-1", (
         "the record has to name the tracked run, so the two are findable from each other"
     )
@@ -458,20 +492,20 @@ def test_the_run_keeps_the_fold_whose_score_is_nearest_the_mean(training):
     """
     train_module.train(_cfg())
 
-    kept = training["plotted"]
-    assert kept is training["models"][0], "the first fold's model is the one nearest the mean"
-    assert training["save_run"]["model"] is kept
-    assert training["save_run"]["metrics"]["saved_fold"] == 1, (
+    saved = training["save_run"]
+    assert 1 <= saved["metrics"]["saved_fold"] <= FIXTURE_FOLDS, (
         "the record names which fold's weights it carries, counted from one"
+    )
+    assert saved["model"] is training["models"][saved["metrics"]["saved_fold"] - 1], (
+        "the weights that travel are the ones of the fold the record names"
     )
 
 
 def test_the_run_directory_is_there_before_the_run_writes_into_it(training):
-    """The model diagram is written into the run directory, so the directory has to exist first.
+    """The curves and the manifest are written into the run's directory, so it has to exist first.
 
     A run under a name used for the first time is the ordinary case, and creating the
-    directory only when the manifest was saved left that run failing on the diagram with no
-    such file or directory.
+    directory only when the manifest was saved left that run with nowhere to write.
     """
     train_module.train(_cfg())
 
@@ -481,19 +515,19 @@ def test_the_run_directory_is_there_before_the_run_writes_into_it(training):
 def test_the_score_is_measured_on_the_held_out_spectra(training):
     """The accuracy a report quotes is the model's on the spectra it did not train on.
 
-    Every fold's model is scored once, on the spectra that fold held out, and the folds between
+    Every fold's model is scored on the spectra that fold held out, and the folds between
     them hold out every spectrum exactly once: that is what makes the mean over the folds a
     score over the whole set rather than over a sample of it.
     """
     train_module.train(_cfg())
 
-    scored = [model.scored[0] for model in training["models"]]
-    assert len(scored) == FIXTURE_FOLDS, "one evaluation per fold, none of them scored twice"
-    assert sum(entry["x"].shape[0] for entry in scored) == 16, (
+    folds = training["save_run"]["folds"]
+    assert len(folds) == FIXTURE_FOLDS, "one model is fitted and scored per fold, none of them twice"
+    assert sum(record["n_test"] for record in folds) == 16, (
         "the folds between them hold out all sixteen spectra of the fixture"
     )
-    assert all(entry["verbose"] == 0 for entry in scored), (
-        "the score is read, not printed a second time"
+    assert all(record["n_fit"] == record["n_augmented"] for record in folds), (
+        "the fixture adds no copies, so what a fold fits is what it trained on"
     )
 
 
@@ -544,12 +578,12 @@ def test_the_held_out_spectra_follow_the_config_seed(training):
 
 
 def test_every_fold_is_given_its_own_initial_weights(training):
-    """Keras draws the initial weights from its own global state, so it is seeded too.
+    """The initial weights come from a generator of the framework's own, so it is seeded too.
 
     Without this, two runs of the same config would share a dataset and a deal and still
-    produce different models, which is the case the identity check exists to rule out. Each
-    fold takes the run's seed and its own number, so the folds are independent fits of one
-    recipe and the whole run still repeats from the one number.
+    produce different models, which is the case the repeatability check exists to rule out.
+    Each fold takes the run's seed and its own number, so the folds are independent fits of
+    one recipe and the whole run still repeats from the one number.
     """
     train_module.train(_cfg(seed=4))
 
@@ -628,12 +662,15 @@ def test_the_run_scores_the_held_out_spectra_class_by_class(training):
 
 
 def test_the_run_logs_how_long_the_fit_took(training):
-    """Cost is recorded beside the score: the epoch timer is read off after the fit returns."""
+    """Cost is recorded beside the score: the loop times each epoch as it runs it."""
     train_module.train(_cfg())
 
     total, per_epoch = training["tracked"].logged["durations"]
     assert total >= 0.0
-    assert per_epoch == [], "the stand-in fit runs no epochs, so the timer records none"
+    assert len(per_epoch) == training["save_run"]["metrics"]["epochs_run"], (
+        "one time per epoch run, over the folds between them"
+    )
+    assert all(seconds >= 0.0 for seconds in per_epoch)
 
 
 def test_the_config_decides_whether_a_run_is_tracked(training):
@@ -659,7 +696,7 @@ def test_the_config_names_the_architecture_that_is_built(training):
 
 def test_an_architecture_that_is_not_built_is_refused_before_the_data_is_read(training):
     """A name no builder has fails on the config, not part way through a run."""
-    with pytest.raises(ValueError, match="not an architecture this framework builds"):
+    with pytest.raises(ValueError, match="not an architecture this project builds"):
         train_module.train(_cfg(model="lenet"))
 
     assert "archive" not in training, "the refusal comes before anything is read"
@@ -691,8 +728,8 @@ def test_the_architecture_the_command_line_names_reaches_the_model(training):
     assert training["save_run"]["config"].architecture is arch
 
 
-def test_the_model_diagram_stays_out_of_the_tracked_run(training):
-    """The layer list travels as data, so the picture of the same thing is not uploaded."""
+def test_the_tracked_run_carries_the_files_the_directory_holds(training):
+    """The layer list travels as data, and the two files a run writes are what is uploaded."""
     train_module.train(_cfg())
 
     assert training["tracked"].logged["files"] == [

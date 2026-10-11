@@ -36,6 +36,12 @@ folds: 5
 # ``early_stop_patience`` its five. ``min_delta`` is how far the loss has to fall to count as
 # an improvement, which the paper leaves unstated and which therefore requires nothing at all.
 epochs: 50
+
+# How many spectra one gradient step reads. A run repeats from its seed only if its batches
+# are drawn the same way, so the size is a setting here rather than a default of whatever
+# builds the loader.
+batch_size: 32
+
 validation_fraction: 0.2
 lr_drop_factor: 0.7
 lr_patience: 3

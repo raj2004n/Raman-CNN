@@ -5,18 +5,16 @@ drawn over them, and logs the numbers beside it. The numbers are handed in rathe
 here: the training flow already evaluates each model on the spectra its fold held out, and
 measuring it again here would mean the figure and the record could disagree about the same run.
 
-The same module holds what a fit is driven and measured by rather than scored by:
-``EpochTimer``, which records how long each epoch took, ``held_out_callbacks``, which reads
-the validation loss to schedule the learning rate and to stop the fit, and ``class_scores``,
-which breaks a single accuracy down into the classes it was averaged over.
+The same module holds what a fit is driven and measured by rather than scored by: ``Plateau``,
+which reads the validation loss to schedule the learning rate, ``EarlyStop``, which reads it to
+end the fit and keeps the weights of the epoch it liked best, and ``class_scores``, which breaks
+a single accuracy down into the classes it was averaged over.
 """
 
 from __future__ import annotations
 
 import logging
-import time
 
-import keras
 import matplotlib.pyplot as plt
 import numpy as np
 from sklearn.metrics import classification_report, confusion_matrix
@@ -24,64 +22,116 @@ from sklearn.metrics import classification_report, confusion_matrix
 logger = logging.getLogger(__name__)
 
 
-class EpochTimer(keras.callbacks.Callback):
-    """Records how long each epoch took.
+class Plateau:
+    """The paper's learning rate schedule: drop the rate after a run of flat epochs.
 
-    Keras reports what an epoch scored but not how long it ran, and two runs that differ
-    in size or in tier are only comparable with that time beside their numbers. The run is
-    attached to a fit and read off once it returns.
+    The paper reduces the learning rate by a factor of 0.7 after three consecutive epochs with
+    no improvement in the validation loss. An epoch improves on the best when the loss falls by
+    more than ``min_delta`` below it, and any fall, however small, becomes the new best: what
+    has to happen three times over to earn a drop is a run of epochs that did nothing, not a run
+    of epochs that did not do much. An epoch at the same loss as the best is therefore not an
+    improvement, and three of them are enough.
+
+    A drop takes effect on the epoch after the one that earned it, which is where the fit reads
+    the rate again.
+
+    Attributes:
+        best (float | None): The lowest validation loss seen, or None before the first epoch.
+        wait (int): How many consecutive epochs have failed to improve on it.
+        drops (int): How many times the rate has been dropped. A run that never dropped it
+            trained at one rate throughout, which is worth being able to tell from the record.
     """
 
-    def __init__(self):
-        super().__init__()
-        self.epoch_seconds = []
-        self._started = None
+    def __init__(self, optimizer, cfg):
+        """Args:
+            optimizer: The optimiser whose learning rate is read and written in place.
+            cfg (TrainConfig): The run's settings, read for the factor, the patience and
+                ``min_delta``.
+        """
+        self.optimizer = optimizer
+        self.factor = cfg.lr_drop_factor
+        self.patience = cfg.lr_patience
+        self.min_delta = cfg.min_delta
+        self.best = None
+        self.wait = 0
+        self.drops = 0
 
-    def on_epoch_begin(self, epoch, logs=None):
-        self._started = time.monotonic()
+    def step(self, loss):
+        """Reads one epoch's validation loss, and drops the rate once the run has earned it."""
+        if self.best is None or loss - self.min_delta < self.best:
+            self.best = loss
+            self.wait = 0
+            return
+        self.wait += 1
+        if self.wait >= self.patience:
+            self.wait = 0
+            self.drops += 1
+            for group in self.optimizer.param_groups:
+                group["lr"] *= self.factor
 
-    def on_epoch_end(self, epoch, logs=None):
-        if self._started is not None:
-            self.epoch_seconds.append(time.monotonic() - self._started)
 
+class EarlyStop:
+    """The paper's stop on the validation loss, which keeps the weights of the best epoch.
 
-def held_out_callbacks(cfg):
-    """The paper's two monitors on the validation loss.
+    The paper stops the fit after five consecutive epochs with no improvement in the validation
+    loss. The epochs past the best one are the ones the patience was spent on, so the weights
+    the run keeps are those of the best epoch and not of the last: keeping the last would be
+    keeping the overfitting the stop exists to avoid. The best weights are restored whether the
+    fit stopped early or ran its epoch cap out, so the model a run saves is the one the run's
+    score was measured at either way.
 
-    The paper reduces the learning rate by a factor of 0.7 after three consecutive epochs
-    with no improvement in the validation loss, and stops the fit after five, so the fit ends
-    itself rather than running ``epochs`` out. Both monitors read ``val_loss``, which exists
-    only once the fit has been handed validation data, so a run with no spectrum to watch gets
-    neither and runs its epoch cap in full.
+    The first epoch always improves, since there is nothing before it to beat, so a fit that
+    watches a loss always has a best epoch to fall back on.
 
-    The stop keeps the weights of the best epoch rather than the last. The paper says the fit
-    is terminated and not what is kept, and the epochs past the best one are the ones the
-    patience was spent on, so keeping them would be keeping the overfitting the stop exists to
-    avoid.
+    The weights are held on the processor. A second copy of a model on the card is memory the
+    fit has better uses for, and the copy is only read back once.
 
-    Args:
-        cfg (TrainConfig): The run's settings, read for the factor, the two patiences and the
-            smallest fall in the loss that counts as an improvement.
-
-    Returns:
-        list: The two callbacks, in the order the fit is given them.
+    Attributes:
+        best (float | None): The lowest validation loss seen, or None before the first epoch.
+        best_epoch (int): The epoch that loss belongs to, counted from zero.
+        wait (int): How many consecutive epochs have failed to improve on it.
     """
-    return [
-        keras.callbacks.ReduceLROnPlateau(
-            monitor="val_loss",
-            factor=cfg.lr_drop_factor,
-            patience=cfg.lr_patience,
-            min_delta=cfg.min_delta,
-            verbose=0,
-        ),
-        keras.callbacks.EarlyStopping(
-            monitor="val_loss",
-            patience=cfg.early_stop_patience,
-            min_delta=cfg.min_delta,
-            restore_best_weights=True,
-            verbose=0,
-        ),
-    ]
+
+    def __init__(self, patience, min_delta=0.0):
+        """Args:
+            patience (int): How many consecutive epochs without an improvement to allow.
+            min_delta (float): The fall in the loss that counts as an improvement.
+        """
+        self.patience = patience
+        self.min_delta = min_delta
+        self.best = None
+        self.best_epoch = 0
+        self.best_weights = None
+        self.wait = 0
+
+    def step(self, loss, model, epoch):
+        """Reads one epoch's validation loss and keeps the model if this is the best so far.
+
+        Args:
+            loss (float): The epoch's validation loss.
+            model: The model as it stands at the end of that epoch.
+            epoch (int): The epoch's number, counted from zero.
+
+        Returns:
+            bool: Whether the fit has been given as many flat epochs as it is allowed, and
+            should end here.
+        """
+        self.wait += 1
+        if self.best is None or loss - self.min_delta < self.best:
+            self.best = loss
+            self.best_epoch = epoch
+            self.best_weights = {
+                name: value.detach().to("cpu").clone()
+                for name, value in model.state_dict().items()
+            }
+            self.wait = 0
+            return False
+        return self.wait >= self.patience
+
+    def restore(self, model):
+        """Puts the best epoch's weights back into the model, if a fit kept any."""
+        if self.best_weights is not None:
+            model.load_state_dict(self.best_weights)
 
 
 def class_scores(true_labels, predicted_labels, classes):
@@ -154,14 +204,14 @@ def _curve(axis, histories, training_key, validation_key, title, ylabel):
     The folds are drawn thin and faint and the mean bold over them, so a fold that stopped
     early or scored unlike the rest is visible rather than averaged away into one line.
     """
-    training = [history.history[training_key] for history in histories]
+    training = [history[training_key] for history in histories]
     for values in training:
         axis.plot(values, color='tab:blue', linewidth=1, alpha=0.35)
     axis.plot(_mean_curve(training), color='tab:blue', linewidth=2, label='training')
 
     validation = [
-        history.history[validation_key] for history in histories
-        if validation_key in history.history
+        history[validation_key] for history in histories
+        if validation_key in history
     ]
     if validation:
         for values in validation:
@@ -178,9 +228,9 @@ def show_results(histories, metrics, save_path):
     """Writes the accuracy and loss curves to ``save_path`` and shows them.
 
     Args:
-        histories (Sequence): What each fold's ``model.fit`` returned, in fold order, each
-            whose ``history`` mapping holds one entry per epoch for 'accuracy' and 'loss', and
-            for 'val_accuracy' and 'val_loss' only when that fit was given validation data.
+        histories (Sequence[dict]): Each fold's training history, in fold order, holding one
+            value per epoch for 'accuracy' and 'loss', and for 'val_accuracy' and 'val_loss'
+            only when that fold was given spectra to watch.
         metrics (dict): The scores the run was measured at, keyed 'test_loss', 'test_loss_std',
             'test_accuracy', 'test_accuracy_std' and 'n_folds'. These are the numbers the run's
             record carries, each one averaged over the folds.

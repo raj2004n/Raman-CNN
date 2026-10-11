@@ -124,7 +124,7 @@ def catalogue() -> dict:
         ``directory`` naming where runs are looked for, and ``threshold`` as the confidence
         the slider starts at, so the screen's default is the one the code uses.
     """
-    # Imported here rather than at the top of the module: ``src.cnn.runs`` imports Keras,
+    # Imported here rather than at the top of the module: ``src.cnn.runs`` imports torch,
     # and a server whose Predict screen is never opened should not carry a deep learning
     # framework in memory to answer questions about the other three screens.
     from src.cnn import runs
