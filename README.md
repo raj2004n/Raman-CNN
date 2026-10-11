@@ -41,7 +41,7 @@ Raman surface mapping produces large volumes of spectral data - hundreds to thou
 ```
 .
 ├── app/                   # The browser interface: HTTP routes, jobs and the front end
-├── configs/               # Settings files: one YAML per job, plus the shared seed
+├── configs/               # Settings files: one YAML per job, plus the shared seed and README.md
 ├── src/
 │   ├── analysis/          # Phase number estimation (PCA, NWHFC)
 │   ├── cnn/               # CNN model, training, evaluation, and prediction
@@ -146,6 +146,10 @@ and a type for every setting, and the loader that reads a file into one. A setti
 leaves out is an error rather than a silent default. The seed is the exception: a job file
 that does not name its own takes the one from `project.yaml` beside it, so the number a
 training run and an unmixing are repeatable from stays the same.
+
+`configs/README.md` says what every setting in the three files means and where the shipped
+value came from. The files themselves carry no comments, so that the explanation lives in
+one place rather than drifting across three.
 
 Training reads `configs/train.yaml` by default and takes `--config PATH` to read another,
 so a second dataset or a second network is a second file rather than an edit:

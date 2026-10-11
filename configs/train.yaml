@@ -1,10 +1,3 @@
-# One training run: the data it reads, the axis it puts every spectrum on, how it
-# augments the training half and which network it builds. See ``TrainConfig`` in
-# ``src/config.py`` for what each setting means.
-#
-# The seed is not here. It comes from ``project.yaml`` beside this file, so a training
-# run and an unmixing share the one number; name ``seed`` below to override it.
-
 dataset: ~/Desktop/raman_data
 folders:
   - excellent_unoriented
@@ -14,32 +7,14 @@ unconfirmed_status: "The identification of this mineral is not yet confirmed"
 max_wavenumber: 1600.0
 min_class_samples: 8
 
-# One point per cm-1 from 200 to 1600 is 1401 points; the axis is cut to the 1392 that is a
-# multiple of 16, so the network's three pools halve it evenly.
 input_size: 1392
 x_min: 200.0
 x_max: 1591.0
 
-# The spectra are dealt into ``folds`` folds, each fold holds out a share of every class and is
-# fitted on the rest, and the score the run reports is the mean over the folds with the spread
-# beside it. Every spectrum is held out in exactly one fold, so the mean is a score over the
-# whole screened set rather than over one draw of it. Five is the paper's number, and the run
-# takes about that many times as long.
 folds: 5
 
-# The fit watches a slice of its own training half and ends itself when the loss on that
-# slice stops improving, which is the paper's protocol. ``epochs`` is therefore a cap and not
-# the schedule. ``validation_fraction`` is the share of the training half the slice takes,
-# drawn class by class so both sides carry every class; the paper's five folds each hold out a
-# fifth, which is where the shipped fifth comes from, though the paper states no share for
-# this purpose. ``lr_drop_factor`` and ``lr_patience`` are the paper's 0.7 and three epochs, and
-# ``early_stop_patience`` its five. ``min_delta`` is how far the loss has to fall to count as
-# an improvement, which the paper leaves unstated and which therefore requires nothing at all.
 epochs: 50
 
-# How many spectra one gradient step reads. A run repeats from its seed only if its batches
-# are drawn the same way, so the size is a setting here rather than a default of whatever
-# builds the loader.
 batch_size: 32
 
 validation_fraction: 0.2
@@ -48,47 +23,24 @@ lr_patience: 3
 early_stop_patience: 5
 min_delta: 0.0
 
-# How many copies of each transform an individual training spectrum contributes. The paper
-# names five transforms, gives no count for any of them, and says only that the resampling is
-# used more often than the rest, which is why its count is the higher one.
 n_shift: 1
 n_noise: 1
 n_amplitude: 1
 n_gaussian: 1
 n_resample: 2
 
-# The size of each transform. ``shift_samples`` is in grid points, ``noise_fraction`` is a
-# fraction of the intensity at each wavenumber, ``amplitude_scale`` a fraction of the
-# spectrum's own mean, ``gaussian_sigma`` an absolute standard deviation on a spectrum that
-# peaks at one, and ``min_resample_points`` the fewest of the spectrum's points a resampled
-# copy is drawn through. The paper gives no value for any of these either.
 shift_samples: 25
 noise_fraction: 0.02
 amplitude_scale: 0.05
 gaussian_sigma: 0.02
 min_resample_points: 64
 
-# How far the held-out spectra are moved along the axis before they are scored again, in grid
-# points, which is the paper's robustness check: the paper re-scores its test set at shifts of
-# 15 and 30 wavenumbers either way. One point is one wavenumber on the shipped axis. The paper
-# says neither how the move is applied nor whether the model is retrained for each shift, so
-# the shipped list moves the spectra zero-padded exactly as the shift augmentation does and
-# re-scores the model each fold already fitted. Every shift is summarised over the folds the
-# way the run's own score is, so the rows read against it. Zero is in the list, so the row it
-# gives is the one the run reports anyway.
 sweep_shifts: [-30, -15, 0, 15, 30]
 
 model: liu
 name: null
 track: true
 
-# The shape and the optimiser of the convolutional model. ``negative_slope`` is the
-# paper's alpha, which the paper leaves without a value, so it carries the 0.01 of Maas
-# et al., the reference the paper cites for the function. ``initializer_variance`` is a
-# variance, and the initialiser is built with its square root as the standard deviation.
-# ``strides``, ``bias`` and ``paddings`` repeat per convolutional block, except ``bias``,
-# which reaches every convolutional and dense layer; the three shipped values are the
-# framework's defaults.
 architecture:
   conv_filters: [16, 32, 64]
   conv_kernel_sizes: [21, 11, 5]
