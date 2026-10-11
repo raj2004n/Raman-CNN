@@ -207,15 +207,9 @@ def training(monkeypatch):
 
     monkeypatch.setattr(train_module, "leave_one_out_split", fake_split)
 
-    def fake_augment(x, y, substances, n_shift, n_noise, rng, max_shift, noise_fraction):
-        recorded["augmentation_rng"] = rng
-        recorded["augment"] = {
-            "substances": list(substances),
-            "n_shift": n_shift,
-            "n_noise": n_noise,
-            "max_shift": max_shift,
-            "noise_fraction": noise_fraction,
-        }
+    def fake_augment(x, y, substances, **settings):
+        recorded["augmentation_rng"] = settings.pop("rng")
+        recorded["augment"] = {"substances": list(substances), **settings}
         return x, y
 
     monkeypatch.setattr(train_module, "build_augmented_dataset", fake_augment)
@@ -280,7 +274,8 @@ def test_a_run_takes_its_dataset_and_axis_from_the_config(training):
     """The folders, the point count and the wavenumber range all come from the config."""
     cfg = replace(TRAIN_CONFIG, dataset=OTHER_DATASET, folders=OTHER_FOLDERS, input_size=1200,
                   x_min=OTHER_RANGE[0], x_max=OTHER_RANGE[1], epochs=5, n_shift=2, n_noise=4,
-                  shift_samples=7, noise_fraction=0.05, name="trial")
+                  n_amplitude=1, n_gaussian=3, n_resample=5, shift_samples=7, noise_fraction=0.05,
+                  amplitude_scale=0.07, gaussian_sigma=0.03, min_resample_points=32, name="trial")
 
     train_module.train(cfg)
 
@@ -293,6 +288,12 @@ def test_a_run_takes_its_dataset_and_axis_from_the_config(training):
     assert training["augment"]["n_shift"] == 2 and training["augment"]["n_noise"] == 4
     assert training["augment"]["max_shift"] == 7
     assert training["augment"]["noise_fraction"] == 0.05
+    assert training["augment"]["n_amplitude"] == 1
+    assert training["augment"]["n_gaussian"] == 3
+    assert training["augment"]["n_resample"] == 5
+    assert training["augment"]["amplitude_scale"] == 0.07
+    assert training["augment"]["gaussian_sigma"] == 0.03
+    assert training["augment"]["min_resample_points"] == 32
     assert training["model_args"]["input_size"] == 1200, "the model is built for the configured axis"
     assert training["model"].fitted["epochs"] == 5
 

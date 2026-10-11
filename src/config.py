@@ -194,10 +194,19 @@ class TrainConfig:
 
     ``epochs`` is the whole training schedule: the fit runs it in full and nothing
     reads a held-out loss to stop early, so the test spectra score the finished model
-    and never decide how long it trains. ``n_shift`` and ``n_noise`` are how many
-    shifted and noisy copies each measured spectrum contributes, ``shift_samples`` how
-    far a shift may move in grid points, and ``noise_fraction`` the size of the noise
-    relative to the intensity at each wavenumber.
+    and never decide how long it trains.
+
+    The augmentation is five transforms. ``n_shift``, ``n_noise``, ``n_amplitude``,
+    ``n_gaussian`` and ``n_resample`` are how many copies of each an individual
+    measured spectrum contributes, and the size of each is set by the setting beside
+    it: ``shift_samples`` is how far a shift may move in grid points, ``noise_fraction``
+    the size of the proportional noise relative to the intensity at each wavenumber,
+    ``amplitude_scale`` the size of the added background relative to the spectrum's own
+    mean, ``gaussian_sigma`` the standard deviation of the additive noise, and
+    ``min_resample_points`` the fewest of the spectrum's points a resampled copy is
+    drawn through. The paper names the five transforms and says the resampling is used
+    more often than the rest, but gives no count or size for any of them, so every
+    number here is this project's.
 
     ``seed`` is the single seed a run draws from, taken from ``configs/project.yaml``
     unless this file names one. It fixes which spectrum of each class is held out, the
@@ -233,8 +242,14 @@ class TrainConfig:
     epochs: int
     n_shift: int
     n_noise: int
+    n_amplitude: int
+    n_gaussian: int
+    n_resample: int
     shift_samples: int
     noise_fraction: float
+    amplitude_scale: float
+    gaussian_sigma: float
+    min_resample_points: int
     seed: int
     model: str
     architecture: CnnConfig

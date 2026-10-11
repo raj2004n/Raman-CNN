@@ -55,6 +55,20 @@ def test_the_shipped_files_hold_the_values_the_framework_runs_with():
     assert config.TRAIN_CONFIG.min_class_samples == 8
     assert config.TRAIN_CONFIG.epochs == 50
     assert config.TRAIN_CONFIG.model == "liu"
+    assert (
+        config.TRAIN_CONFIG.n_shift,
+        config.TRAIN_CONFIG.n_noise,
+        config.TRAIN_CONFIG.n_amplitude,
+        config.TRAIN_CONFIG.n_gaussian,
+        config.TRAIN_CONFIG.n_resample,
+    ) == (1, 1, 1, 1, 2), "the paper gives the transforms no count; this is the shipped one"
+    assert (
+        config.TRAIN_CONFIG.shift_samples,
+        config.TRAIN_CONFIG.noise_fraction,
+        config.TRAIN_CONFIG.amplitude_scale,
+        config.TRAIN_CONFIG.gaussian_sigma,
+        config.TRAIN_CONFIG.min_resample_points,
+    ) == (25, 0.02, 0.05, 0.02, 64)
     assert config.NMF_CONFIG.max_iter == 10000
     assert (config.ESTIMATOR_CONFIG.reject_above, config.ESTIMATOR_CONFIG.min_votes) == (10, 2)
 

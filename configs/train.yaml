@@ -21,10 +21,26 @@ x_min: 200.0
 x_max: 1591.0
 
 epochs: 50
+
+# How many copies of each transform an individual training spectrum contributes. The paper
+# names five transforms, gives no count for any of them, and says only that the resampling is
+# used more often than the rest, which is why its count is the higher one.
 n_shift: 1
 n_noise: 1
+n_amplitude: 1
+n_gaussian: 1
+n_resample: 2
+
+# The size of each transform. ``shift_samples`` is in grid points, ``noise_fraction`` is a
+# fraction of the intensity at each wavenumber, ``amplitude_scale`` a fraction of the
+# spectrum's own mean, ``gaussian_sigma`` an absolute standard deviation on a spectrum that
+# peaks at one, and ``min_resample_points`` the fewest of the spectrum's points a resampled
+# copy is drawn through. The paper gives no value for any of these either.
 shift_samples: 25
 noise_fraction: 0.02
+amplitude_scale: 0.05
+gaussian_sigma: 0.02
+min_resample_points: 64
 
 model: liu
 name: null

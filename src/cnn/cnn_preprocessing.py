@@ -105,6 +105,101 @@ def augment_noise(spectrum, rng, fraction=TRAIN_CONFIG.noise_fraction):
     spectrum = np.clip(intensity + noise, 0, None).reshape(-1, 1)
     return spectrum
 
+def augment_amplitude(spectrum, rng, scale=TRAIN_CONFIG.amplitude_scale):
+    """A copy with a broad background added, sized against the spectrum's own mean.
+
+    The paper adds "a function, such as tanh(·) or a cos(·), with the magnitude scaled by the
+    mean value of the spectrum", and notes that the cosine form stands in for the
+    fluorescence a Raman measurement can pick up. Both are functions of the wavenumber axis,
+    so a band moves with its neighbourhood rather than being disturbed on its own, and the
+    copy is clipped back onto the scale every standardised spectrum is on.
+
+    Args:
+        spectrum: One standardised spectrum, shaped (points, 1).
+        rng (np.random.Generator): The run's generator, as in ``augment_shift``.
+        scale (float): The size of the background as a fraction of the spectrum's mean
+            intensity. The paper gives no value for it.
+    """
+    intensity = spectrum[:, 0].copy()
+    position = np.linspace(0.0, 1.0, intensity.size)
+    magnitude = scale * float(np.mean(intensity))
+
+    if rng.random() < 0.5:
+        # a ramp: one monotone rise or fall across the whole axis
+        centre = rng.uniform(0.0, 1.0)
+        offset = magnitude * np.tanh(2.0 * (position - centre))
+    else:
+        # a broad cosine, the shape a fluorescence background takes
+        phase = rng.uniform(0.0, 1.0)
+        offset = magnitude * np.cos(2.0 * np.pi * (position - phase))
+
+    return np.clip(intensity + offset, 0, None).reshape(-1, 1)
+
+def augment_gaussian(spectrum, rng, sigma=TRAIN_CONFIG.gaussian_sigma):
+    """A copy with noise of one size added at every point.
+
+    The paper adds "Gaussian noise, simulating measurements from different instruments".
+    Unlike ``augment_noise``, whose noise is written against the intensity at each point and
+    so vanishes wherever the spectrum is quiet, one sigma is used across the whole axis. That
+    is what a detector's own noise looks like: as large in a flat stretch between bands as on
+    a peak.
+
+    Args:
+        spectrum: One standardised spectrum, shaped (points, 1).
+        rng (np.random.Generator): The run's generator, as in ``augment_shift``.
+        sigma (float): The standard deviation of the noise, in the units of a spectrum that
+            peaks at one. The paper gives no value for it.
+    """
+    intensity = spectrum[:, 0].copy()
+    noise = rng.normal(0, sigma, size=intensity.shape)
+
+    return np.clip(intensity + noise, 0, None).reshape(-1, 1)
+
+#: The interpolation orders ``augment_resample`` may draw, and the fewest points each needs.
+RESAMPLE_KINDS = {"linear": 2, "quadratic": 3, "cubic": 4}
+
+def augment_resample(spectrum, rng, min_points=TRAIN_CONFIG.min_resample_points):
+    """A copy redrawn through a random selection of the points it was measured at.
+
+    The paper uses "down-sampling and interpolating the signal, with a random selection of
+    points in the spectrum", and says it is the interpolation parameters that raise the
+    variance of the result. Three of them are drawn here: how many points are kept, which
+    ones, and which order runs through them. Keeping too few loses the narrowest bands, which
+    is the variation two instruments show on one mineral rather than the difference between
+    two minerals.
+
+    Args:
+        spectrum: One standardised spectrum, shaped (points, 1).
+        rng (np.random.Generator): The run's generator, as in ``augment_shift``.
+        min_points (int): The fewest of the spectrum's points a copy may be drawn through. A
+            copy keeps between this and all of them. The paper gives no value for it.
+
+    Returns:
+        np.ndarray: The redrawn copy, shaped (points, 1).
+    """
+    intensity = spectrum[:, 0]
+    n = intensity.size
+
+    # One point holds nothing for an order to be drawn through, so there is no copy to make
+    # and the spectrum comes back as it was.
+    if n < 2:
+        return np.clip(intensity, 0, None).reshape(-1, 1)
+
+    # A copy that kept everything would be the original, and an interpolation order needs a
+    # point per coefficient, so the fewest kept is raised to fit the lowest order available.
+    fewest = min(max(2, min_points), n)
+    kept = int(rng.integers(fewest, n + 1))
+
+    indices = np.sort(rng.choice(n, size=kept, replace=False))
+    orders = [kind for kind, needs in RESAMPLE_KINDS.items() if kept >= needs]
+    interpolator = interp1d(
+        indices, intensity[indices], kind=rng.choice(orders),
+        bounds_error=False, fill_value=0,
+    )
+    redrawn = interpolator(np.arange(n))
+
+    return np.clip(redrawn, 0, None).reshape(-1, 1)
+
 def augment_linear_combinations(spectra_for_substance, rng):
     """Every pair of spectra of one substance mixed by a random coefficient.
 
@@ -130,25 +225,34 @@ def augment_linear_combinations(spectra_for_substance, rng):
     return augmented
 
 def build_augmented_dataset(
-    x_train, y_train_labels, substances, n_shift, n_noise, rng,
+    x_train, y_train_labels, substances, n_shift, n_noise, n_amplitude, n_gaussian, n_resample, rng,
     max_shift=TRAIN_CONFIG.shift_samples, noise_fraction=TRAIN_CONFIG.noise_fraction,
+    amplitude_scale=TRAIN_CONFIG.amplitude_scale, gaussian_sigma=TRAIN_CONFIG.gaussian_sigma,
+    min_resample_points=TRAIN_CONFIG.min_resample_points,
 ):
     """The originals plus their augmented copies, and their labels.
 
     Augmentation is applied to the originals only, never to an augmented spectrum, so a
-    run's augmented set is ``n_shift + n_noise`` copies per spectrum plus one combination
-    per pair of spectra of the same substance.
+    run's augmented set is ``n_shift + n_noise + n_amplitude + n_gaussian + n_resample``
+    copies per spectrum plus one combination per pair of spectra of the same substance. Each
+    transform acts on the original on its own; none of them is composed with another or given
+    the output of one as its input.
 
     Args:
         x_train (Sequence): The standardised training spectra.
         y_train_labels (Sequence): The class label of each training spectrum.
         substances (Sequence): The substance of each training spectrum. A pair is mixed
             only when the two agree on it, so it is not the class alone.
-        n_shift, n_noise (int): How many shifted and noisy copies each spectrum yields.
+        n_shift, n_noise, n_amplitude, n_gaussian, n_resample (int): How many copies of each
+            transform each spectrum yields.
         rng (np.random.Generator): The run's generator, as in ``augment_shift``.
         max_shift (int): The largest move a shift copy may take, in grid points.
         noise_fraction (float): The size of a noise copy's noise, as a fraction of the
             intensity it is added to.
+        amplitude_scale (float): The size of an amplitude copy's background, as a fraction
+            of the spectrum's mean.
+        gaussian_sigma (float): The standard deviation of a gaussian copy's noise.
+        min_resample_points (int): The fewest points a resampled copy is drawn through.
     """
 
     original_x  = list(x_train)
@@ -158,14 +262,25 @@ def build_augmented_dataset(
 
     for spectrum, label in zip(x_train, y_train_labels):
 
-        # shift augmentation on originals only
+        # every transform below acts on the original, and on nothing an earlier one produced
         for _ in range(n_shift):
             augmented_x.append(augment_shift(spectrum, rng, max_shift))
             augmented_y.append(label)
 
-        # noise augmentation on originals only
         for _ in range(n_noise):
             augmented_x.append(augment_noise(spectrum, rng, noise_fraction))
+            augmented_y.append(label)
+
+        for _ in range(n_amplitude):
+            augmented_x.append(augment_amplitude(spectrum, rng, amplitude_scale))
+            augmented_y.append(label)
+
+        for _ in range(n_gaussian):
+            augmented_x.append(augment_gaussian(spectrum, rng, gaussian_sigma))
+            augmented_y.append(label)
+
+        for _ in range(n_resample):
+            augmented_x.append(augment_resample(spectrum, rng, min_resample_points))
             augmented_y.append(label)
 
     # combinations within a substance, over the spectra that share one
@@ -185,10 +300,15 @@ def build_augmented_dataset(
     x_all = np.array(original_x + augmented_x)
     y_all = np.array(original_y + augmented_y)
 
+    per_transform = (n_shift + n_noise + n_amplitude + n_gaussian + n_resample) * len(x_train)
+
     logger.info("Original samples:            %s", len(original_x))
     logger.info("Shift augmented:             %s", n_shift * len(x_train))
     logger.info("Noise augmented:             %s", n_noise * len(x_train))
-    logger.info("Linear combinations:         %s", len(augmented_x) - (n_shift + n_noise) * len(x_train))
+    logger.info("Amplitude augmented:         %s", n_amplitude * len(x_train))
+    logger.info("Gaussian augmented:          %s", n_gaussian * len(x_train))
+    logger.info("Resampled:                   %s", n_resample * len(x_train))
+    logger.info("Linear combinations:         %s", len(augmented_x) - per_transform)
     logger.info("Total augmented samples:     %s", len(augmented_x))
     logger.info("Total samples:               %s", len(x_all))
     logger.info("Augmentation multiplier:     %.1fx", len(x_all) / len(original_x))

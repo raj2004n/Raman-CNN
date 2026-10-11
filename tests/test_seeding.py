@@ -1,10 +1,11 @@
 """What a training run's seed decides, and that nothing else decides it.
 
-A run draws in five places: which spectrum each class holds out for the test set, the
-shift, the noise and the mixing coefficient of every augmentation, and the network's
-initial weights. The first four are drawn from a generator built from the run's seed, so
-they are repeatable and can be tested by giving the same seed twice; the weights are
-drawn by Keras from its own global state, so ``train`` seeds that too.
+A run draws in many places: which spectrum each class holds out for the test set, the
+shift, the proportional noise, the background, the additive noise, the points and
+interpolation order of every resampling, the mixing coefficient of every combination, and
+the network's initial weights. Everything but the weights is drawn from a generator built
+from the run's seed, so it is repeatable and can be tested by giving the same seed twice;
+the weights are drawn by Keras from its own global state, so ``train`` seeds that too.
 
 The last test is the one that keeps this true: it reads the package's syntax tree and
 fails if any module reaches for the global generator again.
@@ -47,11 +48,16 @@ def _augmented(seed, n_shift=2, n_noise=2):
     of this came from the augmentation rather than from which spectra were augmented.
     Each class is one substance here, which is the case where a class and a substance
     group the same way.
+
+    Every transform draws, so every transform is switched on: a transform left at zero
+    would be a draw this test never makes.
     """
     labels = np.array(["quartz"] * 3 + ["calcite"] * 3)
     x = np.array([_spectrum(offset=i * 0.1) for i in range(len(labels))])
     return pre.build_augmented_dataset(
-        x, labels, labels, n_shift, n_noise, np.random.default_rng(seed)
+        x, labels, labels,
+        n_shift=n_shift, n_noise=n_noise, n_amplitude=2, n_gaussian=2, n_resample=2,
+        rng=np.random.default_rng(seed),
     )
 
 
@@ -135,14 +141,18 @@ def test_the_noise_copy_is_not_rescaled_after_the_noise():
 
 
 def test_the_augmented_set_is_the_originals_plus_the_copies():
-    """Two shifts and one noise per original, plus one combination per pair in a class."""
+    """Two shifts and one of each other transform per original, plus one combination per pair."""
     labels = np.array(["quartz"] * 3)
     x = np.array([_spectrum(offset=i * 0.1) for i in range(3)])
 
-    x_all, y_all = pre.build_augmented_dataset(x, labels, labels, 2, 1, np.random.default_rng(3))
+    x_all, y_all = pre.build_augmented_dataset(
+        x, labels, labels,
+        n_shift=2, n_noise=1, n_amplitude=1, n_gaussian=1, n_resample=1,
+        rng=np.random.default_rng(3),
+    )
 
     combinations = 3  # 3 choose 2
-    assert len(x_all) == 3 + (2 + 1) * 3 + combinations
+    assert len(x_all) == 3 + (2 + 1 + 1 + 1 + 1) * 3 + combinations
     assert len(y_all) == len(x_all)
     assert np.array_equal(x_all[:3], x), "the originals come first, unaugmented"
 
@@ -157,7 +167,11 @@ def test_combinations_are_drawn_within_a_substance_not_the_whole_class():
     substances = np.array(["quartz @ 532 nm", "quartz @ 532 nm", "quartz @ 780 nm", "quartz @ 780 nm"])
     x = np.array([_spectrum(offset=i * 0.1) for i in range(4)])
 
-    x_all, _ = pre.build_augmented_dataset(x, labels, substances, 0, 0, np.random.default_rng(3))
+    x_all, _ = pre.build_augmented_dataset(
+        x, labels, substances,
+        n_shift=0, n_noise=0, n_amplitude=0, n_gaussian=0, n_resample=0,
+        rng=np.random.default_rng(3),
+    )
 
     assert len(x_all) == 4 + 2, "one combination per pair within a substance, so two"
 
@@ -165,8 +179,9 @@ def test_combinations_are_drawn_within_a_substance_not_the_whole_class():
 def test_a_class_with_one_spectrum_gets_no_combinations():
     """There is no pair to combine, and a combination of a spectrum with itself is not augmentation."""
     x_all, _ = pre.build_augmented_dataset(
-        np.array([_spectrum()]), np.array(["quartz"]), np.array(["quartz @ 532 nm"]), 1, 0,
-        np.random.default_rng(3),
+        np.array([_spectrum()]), np.array(["quartz"]), np.array(["quartz @ 532 nm"]),
+        n_shift=1, n_noise=0, n_amplitude=0, n_gaussian=0, n_resample=0,
+        rng=np.random.default_rng(3),
     )
 
     assert len(x_all) == 2, "the original and its one shifted copy"

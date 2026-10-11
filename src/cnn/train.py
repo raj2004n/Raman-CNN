@@ -127,11 +127,17 @@ def train(cfg: TrainConfig) -> runs.RunManifest:
             x_train,
             y_train_labels,
             np.array(substances)[train_index],
-            cfg.n_shift,
-            cfg.n_noise,
-            rng,
-            cfg.shift_samples,
-            cfg.noise_fraction,
+            n_shift=cfg.n_shift,
+            n_noise=cfg.n_noise,
+            n_amplitude=cfg.n_amplitude,
+            n_gaussian=cfg.n_gaussian,
+            n_resample=cfg.n_resample,
+            rng=rng,
+            max_shift=cfg.shift_samples,
+            noise_fraction=cfg.noise_fraction,
+            amplitude_scale=cfg.amplitude_scale,
+            gaussian_sigma=cfg.gaussian_sigma,
+            min_resample_points=cfg.min_resample_points,
         )
 
         # The network's initial weights are drawn when the layers are built, and Keras takes
@@ -290,7 +296,10 @@ def parse_args(argv=None):
     parser.add_argument("--x-max", type=float, default=base.x_max, help="high end of the axis, in cm-1.")
     parser.add_argument("--epochs", type=int, default=base.epochs, help="epochs to train for, in full.")
     parser.add_argument("--n-shift", type=int, default=base.n_shift, help="shift augmentations per spectrum.")
-    parser.add_argument("--n-noise", type=int, default=base.n_noise, help="noise augmentations per spectrum.")
+    parser.add_argument("--n-noise", type=int, default=base.n_noise, help="proportional-noise augmentations per spectrum.")
+    parser.add_argument("--n-amplitude", type=int, default=base.n_amplitude, help="background augmentations per spectrum.")
+    parser.add_argument("--n-gaussian", type=int, default=base.n_gaussian, help="additive-noise augmentations per spectrum.")
+    parser.add_argument("--n-resample", type=int, default=base.n_resample, help="resamplings per spectrum.")
     parser.add_argument(
         "--shift-samples",
         type=int,
@@ -301,7 +310,25 @@ def parse_args(argv=None):
         "--noise-fraction",
         type=float,
         default=base.noise_fraction,
-        help="noise augmentation size, as a fraction of the intensity.",
+        help="proportional-noise size, as a fraction of the intensity.",
+    )
+    parser.add_argument(
+        "--amplitude-scale",
+        type=float,
+        default=base.amplitude_scale,
+        help="background size, as a fraction of the spectrum's mean.",
+    )
+    parser.add_argument(
+        "--gaussian-sigma",
+        type=float,
+        default=base.gaussian_sigma,
+        help="additive-noise standard deviation.",
+    )
+    parser.add_argument(
+        "--min-resample-points",
+        type=int,
+        default=base.min_resample_points,
+        help="fewest points a resampled spectrum is drawn through.",
     )
     parser.add_argument(
         "--seed",
@@ -354,8 +381,14 @@ def main(argv=None):
         epochs=args.epochs,
         n_shift=args.n_shift,
         n_noise=args.n_noise,
+        n_amplitude=args.n_amplitude,
+        n_gaussian=args.n_gaussian,
+        n_resample=args.n_resample,
         shift_samples=args.shift_samples,
         noise_fraction=args.noise_fraction,
+        amplitude_scale=args.amplitude_scale,
+        gaussian_sigma=args.gaussian_sigma,
+        min_resample_points=args.min_resample_points,
         seed=args.seed,
         model=args.model,
         architecture=replace(base.architecture, negative_slope=args.negative_slope),
