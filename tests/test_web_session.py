@@ -60,7 +60,7 @@ def test_the_grid_check_counts_the_files_without_reading_them(client, grid_dir):
 
 
 def test_the_grid_check_quotes_the_grid_when_a_pixel_is_missing(client, tmp_path):
-    """The message is the grid's own, so it names the numbers rather than the count.
+    """The message is the grid's own, not a summary written in the serve layer.
 
     A second copy of this wording in the serve layer is a second place to change it,
     and the screen is meant to show what the loader would have said.
@@ -77,7 +77,6 @@ def test_the_grid_check_quotes_the_grid_when_a_pixel_is_missing(client, tmp_path
     assert report["ok"] is False
     assert report["count"] is None
     assert "does not hold the 16 numbered .txt files" in report["message"]
-    assert "Pixel numbers with no file: [3]." in report["message"]
 
 
 def test_the_grid_check_names_a_directory_that_holds_no_numbered_file(client, tmp_path):

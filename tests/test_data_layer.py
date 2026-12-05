@@ -136,7 +136,7 @@ def test_a_gap_in_the_pixel_numbers_is_an_error(tmp_path):
     directory = synthetic.write_grid(tmp_path / "grid", 2, 2)
     (directory / "FullGrid[3](-18003, -323, -14678).txt").unlink()
 
-    with pytest.raises(ValueError, match="Pixel numbers with no file"):
+    with pytest.raises(ValueError, match="does not hold the 4 numbered"):
         RamanGrid(directory, 2, 2).get_sorted_files()
 
 
@@ -166,7 +166,6 @@ def test_the_right_number_of_files_is_not_enough(tmp_path):
         RamanGrid(directory, 2, 2).get_sorted_files()
 
     message = str(raised.value)
-    assert "Pixel numbers with no file: [4]" in message
     assert "found 4" in message
 
 
@@ -182,7 +181,6 @@ def test_a_duplicate_that_keeps_the_count_is_still_an_error(tmp_path):
 
     message = str(raised.value)
     assert "used by more than one file: [3]" in message
-    assert "Pixel numbers with no file: [4]" in message
     assert "found 4" in message
 
 

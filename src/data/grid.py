@@ -47,8 +47,8 @@ class RamanGrid:
             found (list[int]): The pixel numbers that were found, sorted.
 
         Returns:
-            str: A message naming the ignored files and the numbers that are missing or
-                repeated.
+            str: A message naming the ignored files and the numbers used by more than
+                one file.
         """
         expected = self.x * self.y
         lines = [
@@ -57,9 +57,6 @@ class RamanGrid:
         ]
 
         duplicates = sorted(n for n, count in Counter(found).items() if count > 1)
-        missing = sorted(set(range(1, expected + 1)) - set(found))
-        if missing:
-            lines.append(f"Pixel numbers with no file: {missing}.")
         if duplicates:
             lines.append(f"Pixel numbers used by more than one file: {duplicates}.")
         if ignored:
@@ -80,8 +77,8 @@ class RamanGrid:
             FileNotFoundError: The directory holds no numbered file. A directory with
                 only unnumbered .txt files raises this too, and the message names them.
             ValueError: The numbered files are not exactly the pixel numbers 1..x * y.
-                The message names the numbers that are missing or repeated, and any
-                unnumbered files that were skipped.
+                The message names the numbers that are repeated, and any unnumbered
+                files that were skipped.
         """
         entries = []  # (pixel number, path) for each numbered file
         ignored = []  # names of files with no pixel number
