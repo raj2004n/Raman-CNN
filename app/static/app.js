@@ -338,16 +338,18 @@ function renderData(root) {
     else delete strip.dataset.state;
   };
 
-  const drawPreview = (report) => {
+  // One dot per pixel, filled, in the order the grid is laid out in: the same
+  // boustrophedon walk the loader makes, so the preview shows the file order and
+  // not just the shape. This is only called for a grid the loader accepted: the
+  // hollow preview of a rejected range would lay out tens of thousands of elements
+  // and stall the page for a map that is about to be refused.
+  const drawPreview = () => {
     const r = Number(rows.value);
     const c = Number(cols.value);
     preview.replaceChildren();
     if (!(r > 0 && c > 0)) return;
-
-    // One dot per pixel, in the order the grid is laid out in: the same boustrophedon
-    // walk the loader makes, so the preview shows the file order and not just the shape.
     for (let i = 0; i < r * c; i += 1) {
-      preview.append(el("span", { class: report.ok ? "dot filled" : "dot" }));
+      preview.append(el("span", { class: "dot filled" }));
     }
     preview.style.gridTemplateColumns = `repeat(${c}, 1fr)`;
   };
@@ -362,7 +364,7 @@ function renderData(root) {
     if (!path || !(r > 0) || !(c > 0)) {
       load.disabled = true;
       say("", null);
-      drawPreview({ ok: false });
+      preview.replaceChildren();
       document.getElementById("data-preview-note").textContent = "No directory yet.";
       return;
     }
@@ -380,7 +382,8 @@ function renderData(root) {
 
     load.disabled = !report.ok;
     say(report.message, report.ok ? null : "error");
-    drawPreview(report);
+    if (report.ok) drawPreview();
+    else preview.replaceChildren();
     document.getElementById("data-preview-note").textContent = report.ok
       ? `${report.count} numbered .txt files, laid out ${r} × ${c}.`
       : `${report.expected} needed, ${report.count === null ? "none found" : report.count + " found"}.`;
