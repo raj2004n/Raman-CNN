@@ -17,15 +17,9 @@ artifacts/
 outputs/
 
 # --- Notebooks ---
-# Exploratory records rather than part of the framework. The .py scripts the tests
-# read were committed and stay tracked; what is newly written there is not.
 notebooks/
 
-# --- Maps (the user's own data) ---
-# The directory the interface opens maps from, and the one that the compose file bind
-# mounts at /data. It holds the user's spectra, so it is not part of the repository.
-# Anchored to the root: the bare name also matched the package's ``src/data/``, which
-# kept a source module out of the repository without anything saying so.
+# --- Maps ---
 /data/
 
 # --- Logs & Checkpoints ---
@@ -47,15 +41,10 @@ build/
 Thumbs.db
 
 # --- Local Tooling ---
-# The project instructions and the agent scaffolding around them are written for
-# this machine rather than for the pipeline. A vendored skill also goes stale
-# against the CLI that serves its current version.
 CLAUDE.md
 .claude/
+.codebase-memory/
 .lavish/
 
 # --- Retired code ---
-# Code removed from the pipeline but worth keeping readable on disk. It is not
-# part of the package and a fresh clone will not have it; git history holds the
-# record of what was removed.
 legacy/
