@@ -2,6 +2,37 @@
 
 A Python framework for automated analysis of Raman surface mapping data in condensed matter systems. Developed as a Senior Honours Project at the University of Edinburgh (School of Physics and Astronomy).
 
+## What it is
+
+This framework is a toolkit for processing and interpreting large-scale Raman surface maps. In condensed matter physics, surface mapping generates thousands of spectra across a sample; interpreting this manually is impractical. This project automates the pipeline from raw data to mineral identification and spatial mapping.
+
+It combines traditional signal processing (PCA, NMF) with deep learning (1D CNN) to estimate how many spectral components a map holds, extract them, and identify the minerals in it.
+
+---
+
+## Quick Installation
+
+```bash
+git clone https://github.com/raj2004n/Raman-Deep-Learning.git
+cd Raman-Deep-Learning
+python -m venv .venv
+.venv/bin/pip install -e '.[dev,web]'
+.venv/bin/python -m scripts.apply_dependency_patches
+```
+
+Python 3.12+ is required. The `apply_dependency_patches` step is essential as it fixes breaking changes in the `RamanSPy` and `PySptools` libraries.
+
+---
+
+## How it works
+
+The framework operates as a four-stage analytical pipeline, accessible via a browser interface (`python -m app`):
+
+1. **Spatial Visualisation**: Loads Raman maps and generates interactive heatmaps, allowing users to explore spectral intensity distributions across the sample surface.
+2. **Distinct Spectra Estimation**: Uses PCA (Scree method) and Noise-whitened HFC to estimate how many unique chemical phases are present in the data.
+3. **Spectral Extraction**: Employs Non-negative Matrix Factorisation (NMF) to decompose the map into pure spectral components and their corresponding spatial abundance maps.
+4. **Compound Prediction**: Applies a 1D CNN (reconstructed from Liu et al., 2017) fitted over the RRUFF archive to classify the minerals in the map.
+
 ---
 
 ## Overview
@@ -13,7 +44,7 @@ Raman surface mapping produces large volumes of spectral data - hundreds to thou
 | **Spatial Visualiser** | Interactive heatmap for exploring spectral intensity distributions across a sample surface |
 | **Distinct Spectra Estimation** | PCA and noise-whitened HFC methods to estimate the number of spectrally distinct sources |
 | **Spectral Extraction** | Non-negative matrix factorisation (NMF) to extract and spatially map distinct spectral components |
-| **Compound Prediction** | 1D CNN (reconstructed from Liu et al., 2017) for Raman spectrum classification; achieves **90.7% test accuracy** on the RRUFF mineral database |
+| **Compound Prediction** | 1D CNN (reconstructed from Liu et al., 2017), fitted over the RRUFF archive by five-fold cross-validation and applied to a map pixel by pixel |
 
 ---
 
@@ -42,11 +73,13 @@ Raman surface mapping produces large volumes of spectral data - hundreds to thou
 .
 ├── app/                   # The browser interface: HTTP routes, jobs and the front end
 ├── configs/               # Settings files: one YAML per job, plus the shared seed and README.md
+├── configs/               # Settings files: one YAML per job, plus the shared seed and README.md
 ├── src/
 │   ├── analysis/          # Phase number estimation (PCA, NWHFC)
 │   ├── cnn/               # CNN model, training, evaluation, and prediction
 │   ├── data/              # Data loading and grid utilities
 │   ├── visualisation/     # Heatmap, phase decomposition, and prediction viewers
+│   ├── config.py          # The config schema, and the loader that reads configs/*.yaml
 │   ├── config.py          # The config schema, and the loader that reads configs/*.yaml
 │   ├── logs.py            # The one place logging is configured, called by entry points
 │   └── paths.py           # Repository, artifact and output directories
@@ -99,6 +132,10 @@ both extras:
 .venv/bin/pip install -e '.[dev,web]'
 ```
 
+The `[notebooks]` extra adds what runs a notebook rather than the framework: the packages
+that execute one to a file with its outputs in it. The web server is kept out of the core
+dependencies on purpose: a trained run records the core list among its facts, and a model
+was not trained against a web server.
 The `[notebooks]` extra adds what runs a notebook rather than the framework: the packages
 that execute one to a file with its outputs in it. The web server is kept out of the core
 dependencies on purpose: a trained run records the core list among its facts, and a model
@@ -156,7 +193,10 @@ so a second dataset or a second network is a second file rather than an edit:
 
 ```bash
 .venv/bin/python -m src.cnn.train --config configs/train.yaml --epochs 100
+.venv/bin/python -m src.cnn.train --config configs/train.yaml --epochs 100
 ```
+
+Every flag is an override on the file, so a setting no flag offers is still read from it.
 
 Every flag is an override on the file, so a setting no flag offers is still read from it.
 
@@ -249,15 +289,46 @@ Two methods are implemented and compared:
 
 ### CNN Architecture
 
-Reconstructed from Liu et al., *Analyst*, 2017. A LeNet-variant 1D CNN:
+Reconstructed from Liu et al., *Analyst*, 2017, as a 1D LeNet variant, and built in
+`src/cnn/model.py`. Its shape and its optimiser are settings in the `architecture` block of the
+training config, so a second network is a second file rather than an edit. As shipped, the
+network is:
 
-- Three convolutional blocks (16 → 32 → 64 kernels, sizes 21 → 11 → 5), each followed by batch normalisation, Leaky ReLU, and max-pooling (stride 2)
-- Fully connected layer (2048 neurons) with batch normalisation and dropout (0.5)
-- Output layer with softmax over *C* classes
-- Trained with class-weighted categorical cross-entropy and Adam optimiser
-- Data augmentation: spectral shift, noise injection, and linear combination of same-class spectra (4.4× training set increase)
+- Three convolutional blocks, 16 → 32 → 64 filters with kernels 21 → 11 → 5 points wide, each a
+  convolution followed by a Leaky ReLU and a max pool of stride 2. The convolutions step one
+  point at a time and pad nothing, so each block shortens the axis: 1392 points go in and 167
+  points by 64 maps come out of the last block. No batch normalisation is used anywhere,
+  though the paper describes it after each layer.
+- A head holding almost all of the network's 22 million parameters, in one dense layer. The
+  last block is flattened to 10,688 features, which a dense layer of 2048 units reads through a
+  tanh activation; a second pool halves those 2048 to 1024, dropout at 0.5 is applied, and an
+  output layer gives one logit per class. Softmax is applied when predicting rather than inside
+  the model, so the loss reads the logits.
+- Trained with a class-weighted cross-entropy, since a few minerals account for much of the
+  archive, and with Adam.
 
-**Result:** 90.7% test accuracy on 493 test spectra across 533 classes (cf. 93.3% reported by Liu et al.). However, the model overfitted.
+A fit is a five-fold cross-validation rather than one split: each fold holds out its share of
+every class and is fitted on the rest, and the score reported is the mean over the five with
+the spread beside it. Inside a fold the fit stops on the loss over a fifth of its own training
+half and keeps the weights of the best epoch, so the held-out spectra score the model without
+deciding how long it trains.
+
+Five augmentations are drawn from a measured spectrum: a shift along the axis, noise
+proportional to intensity, an added background, additive Gaussian noise, and a redraw through a
+random selection of the spectrum's own points. Copies are never composed, so every transform is
+applied to the measured spectrum rather than to another transform's output, and mixtures of two
+same-substance spectra can be added beside them. `configs/train.yaml` names the mode: `uniform`
+gives every spectrum the same number of copies, while `balanced_augmentation` counts the spectra
+sharing a mineral and a laser wavelength and copies the sparse groups more, so the rarest
+minerals at their wavelength bring the most data to the fit.
+
+**Result.** Over the archive's `excellent_unoriented` and `fair_unoriented` folders, 816
+held-out spectra in 58 classes, the best recorded run, which draws more shifted and noisy copies
+than the shipped file does, scores 86.2% ± 4.1% top-1 and 95.2% top-3. Much of that is the
+augmentation: without it the same corpus scores 67.8%. The score is also sensitive to the axis
+moving, which is what the sweep in the config measures: it holds at ±15 points and falls to 37%
+at ±30. Over the corpus the paper released, the run that follows its protocol most closely scores
+81.5% ± 3.1% across 63 classes, against the 93.3% the paper reports for its own model.
 
 ---
 
@@ -268,8 +339,8 @@ Reconstructed from Liu et al., *Analyst*, 2017. A LeNet-variant 1D CNN:
 | Spatial visualiser | Successfully captures surface heterogeneity; rolling window enables region-specific analysis |
 | PCA scree | Correctly predicted 2 distinct spectra for both test samples in the fingerprint region |
 | NMF extraction | Successfully separated diamond anvil cell background from sample signal |
-| CNN (poor unoriented) | **90.7% test accuracy**, 200 epochs, trained on NVIDIA RTX 3060 |
-| CNN (excellent oriented) | **98.1% test accuracy** |
+| CNN (archive, unoriented tiers) | 86.2% ± 4.1% top-1 and 95.2% top-3 held out over 816 spectra in 58 classes |
+| CNN (paper's released corpus) | 81.5% ± 3.1% top-1 over 63 classes, against the 93.3% the paper reports |
 
 ---
 
@@ -280,6 +351,8 @@ Key libraries used:
 - [RamanSPy](https://github.com/bagheria-lab/ramanspy) - Raman data structures, NMF, preprocessing pipelines
 - [scikit-learn](https://scikit-learn.org/) - PCA, StandardScaler
 - [PySptools](https://pysptools.sourceforge.io/) - NWHFC virtual dimensionality
+- [PyTorch](https://pytorch.org/) - CNN implementation, the framework the paper is written in
+- [MLflow](https://mlflow.org/) - run tracking, from the optional `[tracking]` extra
 - [PyTorch](https://pytorch.org/) - CNN implementation, the framework the paper is written in
 - [MLflow](https://mlflow.org/) - run tracking, from the optional `[tracking]` extra
 - [NumPy](https://numpy.org/) - numerical operations
@@ -302,4 +375,4 @@ versions of the last verified environment. Two of the packages above need the ch
 ## Author
 
 **Raj Negi** - MPhys Computational Physics, University of Edinburgh
-[github.com/raj2004n](https://github.com/raj2004n)
+[raj2004n@gmail.com]
