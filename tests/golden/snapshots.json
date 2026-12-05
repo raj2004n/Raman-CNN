@@ -38,18 +38,6 @@
   "analysis.phase_estimate.predicted_n": {
     "value": 4
   },
-  "analysis.rejected_estimate.confidence": {
-    "value": "moderate"
-  },
-  "analysis.rejected_estimate.predicted_n": {
-    "value": 3
-  },
-  "analysis.threshold.above_ten": {
-    "value": 3
-  },
-  "analysis.threshold.at_ten": {
-    "value": 10
-  },
   "data.crop.full.auc_cube": {
     "max": 108.450876,
     "min": 0.0,
@@ -193,15 +181,6 @@
       1001
     ],
     "sum": 700700.0
-  },
-  "grid.pixel_map": {
-    "max": 16,
-    "min": 1,
-    "shape": [
-      4,
-      4
-    ],
-    "sum": 136
   },
   "grid.sorted_file_count": {
     "value": 16

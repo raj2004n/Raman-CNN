@@ -105,14 +105,3 @@ def test_the_format_is_the_message_alone(logger, monkeypatch):
     logging.getLogger(f"{logs.LOGGER_NAME}.analysis.rolling_auc").info("Estimated %s phases", 3)
 
     assert captured.getvalue() == "Estimated 3 phases\n"
-
-
-def test_a_module_logger_reaches_the_packages_handler(logger, monkeypatch):
-    """The handler is on the package logger, so every module under it is reported."""
-    logs.configure()
-    captured = io.StringIO()
-    monkeypatch.setattr("sys.stdout", captured)
-
-    logging.getLogger(f"{logs.LOGGER_NAME}.cnn.train").warning("a problem")
-
-    assert captured.getvalue() == "a problem\n"

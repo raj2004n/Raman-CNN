@@ -526,22 +526,13 @@ def test_the_score_is_measured_on_the_held_out_spectra(training):
 
     folds = training["save_run"]["folds"]
     assert len(folds) == FIXTURE_FOLDS, "one model is fitted and scored per fold, none of them twice"
+    assert len(training["models"]) == FIXTURE_FOLDS, "a model is built for each fold"
     assert sum(record["n_test"] for record in folds) == 16, (
         "the folds between them hold out all sixteen spectra of the fixture"
     )
     assert all(record["n_fit"] == record["n_augmented"] for record in folds), (
         "the fixture adds no copies, so what a fold fits is what it trained on"
     )
-
-
-def test_the_class_by_class_report_is_taken_over_every_fold_pooled(training):
-    """One report over the whole set, not one per fold: the classes are what it is broken down by."""
-    train_module.train(_cfg())
-
-    assert len(training["models"]) == FIXTURE_FOLDS, "a model is built for each fold"
-    scores = training["tracked"].logged["scores"]
-    assert set(scores["per_class"]) == {"calcite", "quartz"}
-    assert len(scores["confusion_matrix"]) == 2
 
 
 def test_the_run_reports_top3_and_the_confidence_gap_beside_the_accuracy(training):

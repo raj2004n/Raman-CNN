@@ -152,14 +152,19 @@ def test_a_run_records_the_mlflow_run_it_was_mirrored_to(tmp_path):
     assert written.mlflow_run_id == "mlflow-run-1"
 
 
-def test_a_manifest_written_before_tracking_reads_as_untracked():
-    """The field has a default, so a run.json from before it existed still loads."""
+@pytest.mark.parametrize("field, default", [
+    ("mlflow_run_id", None),
+    ("folds", []),
+    ("architecture", {}),
+])
+def test_a_manifest_written_before_a_field_existed_reads_as_the_default(field, default):
+    """The field has a default, so a run.json written before it existed still loads."""
     manifest = runs.RunManifest.from_json(json.dumps({
         "name": "run_a", "created": "2026-01-01T00:00:00", "input_size": 100,
         "num_classes": 2, "x_min": 0.0, "x_max": 10.0,
     }))
 
-    assert manifest.mlflow_run_id is None
+    assert getattr(manifest, field) == default
 
 
 def test_a_run_records_what_each_fold_scored(tmp_path):
@@ -182,16 +187,6 @@ def test_a_run_records_what_each_fold_scored(tmp_path):
     assert manifest.folds == folds
     written = runs.RunManifest.from_json((tmp_path / "run_a" / runs.MANIFEST_NAME).read_text())
     assert written.folds == folds, "the rows survive the round trip through run.json"
-
-
-def test_a_manifest_written_before_the_folds_existed_reads_as_uncross_validated():
-    """The field has a default, so a run.json from a single-split run still loads."""
-    manifest = runs.RunManifest.from_json(json.dumps({
-        "name": "run_a", "created": "2026-01-01T00:00:00", "input_size": 100,
-        "num_classes": 2, "x_min": 0.0, "x_max": 10.0,
-    }))
-
-    assert manifest.folds == []
 
 
 def test_a_run_records_the_architecture_it_trained(tmp_path):
@@ -304,13 +299,3 @@ def test_a_model_written_by_the_older_framework_is_refused_with_its_reason(tmp_p
         runs.load_run(directory)
 
     assert (directory / runs.MANIFEST_NAME).is_file(), "the record of the run is untouched"
-
-
-def test_a_manifest_written_before_the_architecture_reads_as_empty():
-    """The field has a default, so a run.json from before it existed still loads."""
-    manifest = runs.RunManifest.from_json(json.dumps({
-        "name": "run_a", "created": "2026-01-01T00:00:00", "input_size": 100,
-        "num_classes": 2, "x_min": 0.0, "x_max": 10.0,
-    }))
-
-    assert manifest.architecture == {}

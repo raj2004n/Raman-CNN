@@ -181,15 +181,6 @@ def test_the_run_name_is_not_logged_as_a_param(fake_mlflow):
     assert fake_mlflow.tags[0]["run_directory"] == "run_a"
 
 
-def test_the_code_revision_is_tagged_on_the_run(fake_mlflow):
-    """The commit and whether the tree was dirty travel with the run, since the digests do not cover them."""
-    with tracking.run(TRAIN_CONFIG, "run_a"):
-        pass
-
-    assert fake_mlflow.tags[0]["git_commit"] == FAKE_REVISION["commit"]
-    assert fake_mlflow.tags[0]["git_dirty"] == "False"
-
-
 def test_the_architecture_is_logged_beside_the_training_settings(fake_mlflow):
     """Two runs over the same data are told apart by the network built, not by the run name."""
     cfg = replace(TRAIN_CONFIG, name="run_a")

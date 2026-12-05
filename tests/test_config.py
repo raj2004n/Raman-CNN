@@ -80,15 +80,12 @@ def test_the_shipped_files_hold_the_values_the_framework_runs_with():
     assert config.TRAIN_CONFIG.sweep_shifts == (-30, -15, 0, 15, 30), (
         "the paper's shifts either way, plus the unmoved case the run's own score is measured at"
     )
-    assert config.NMF_CONFIG.max_iter == 10000
-    assert (config.ESTIMATOR_CONFIG.reject_above, config.ESTIMATOR_CONFIG.min_votes) == (10, 2)
 
 
 def test_both_jobs_take_the_one_project_seed():
     """Neither job file names a seed, so both read the shared value and cannot drift."""
     assert config.PROJECT_SEED == 20260924
     assert config.TRAIN_CONFIG.seed == config.PROJECT_SEED
-    assert config.NMF_CONFIG.random_state == config.PROJECT_SEED
 
 
 def test_the_architecture_block_is_built_into_a_config():

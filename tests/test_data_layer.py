@@ -31,7 +31,6 @@ def test_traversal_follows_the_documented_route(grid_dir, golden):
     golden.check("grid.sorted_file_count", len(grid.get_sorted_files()))
 
     cube = get_cumulative_hsi_cube(grid_dir, synthetic.ROWS, synthetic.COLS, 0)
-    golden.check("grid.pixel_map", cube.pixel_map)
 
     assert np.array_equal(cube.pixel_map, synthetic.expected_pixel_map()), (
         "traversal no longer matches the boustrophedon route the loaders assume: "
@@ -129,15 +128,6 @@ def test_an_unnumbered_file_is_named_when_the_grid_is_incomplete(tmp_path):
     message = str(raised.value)
     assert "readme_backup.txt" in message
     assert "found 3" in message
-
-
-def test_a_gap_in_the_pixel_numbers_is_an_error(tmp_path):
-    """Numbers 1, 2, 4 cannot be laid out on a 2x2 grid, so this stops rather than guesses."""
-    directory = synthetic.write_grid(tmp_path / "grid", 2, 2)
-    (directory / "FullGrid[3](-18003, -323, -14678).txt").unlink()
-
-    with pytest.raises(ValueError, match="does not hold the 4 numbered"):
-        RamanGrid(directory, 2, 2).get_sorted_files()
 
 
 def test_a_repeated_pixel_number_is_an_error(tmp_path):

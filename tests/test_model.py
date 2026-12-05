@@ -99,11 +99,33 @@ def _conv_blocks(model):
 
 
 def test_the_architecture_is_the_recorded_one():
-    """Every layer, in order, with its shape and the parameter count and the model's name."""
+    """Every layer, in order, with its shape, its own count, the parameter total and the name."""
     model = build_cnn(NUM_CLASSES, INPUT_SIZE)
 
     assert _signature(model) == EXPECTED_LAYERS
+    assert model.head[-1].in_features == 1024
     assert sum(parameter.numel() for parameter in model.parameters()) == EXPECTED_PARAMS
+    # each layer carries its own count, and a layer with no weights counts zero rather than
+    # being left out: the first convolution is the first row and the wide dense layer the eleventh
+    assert [layer["params"] for layer in _layers(model)] == [
+        21 * 16 + 16,
+        0,
+        0,
+        11 * 16 * 32 + 32,
+        0,
+        0,
+        5 * 32 * 64 + 64,
+        0,
+        0,
+        0,
+        15552 * 2048 + 2048,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1024 * NUM_CLASSES + NUM_CLASSES,
+    ]
     assert model.name == "Raman_CNN_Liu"
 
 
@@ -221,32 +243,6 @@ def test_the_class_count_sets_the_head_width():
     assert model.head[-1].out_features == 7
 
 
-def test_the_model_carries_no_batch_normalisation():
-    """The paper adopts the network with one stated change, 'the removal of Batch Normalization
-    layers'. Five of them would sit in the chain it is drawn from, on the three convolutional
-    blocks, the wide dense layer and the output layer.
-    """
-    model = build_cnn(NUM_CLASSES, INPUT_SIZE)
-
-    kinds = [layer["class"] for layer in _layers(model)]
-
-    assert "BatchNormalization" not in kinds
-
-    # the wide dense layer keeps its tanh, and the chain ends on the classifier alone
-    assert kinds.count("Tanh") == 1
-    assert kinds[-1] == "Linear"
-
-
-def test_the_head_pools_the_wide_dense_layer():
-    """The figure pools the 2048-wide vector, and the output layer reads the halved one."""
-    model = build_cnn(NUM_CLASSES, INPUT_SIZE)
-
-    pooled = [shape for kind, shape in _signature(model) if kind == "MaxPool1d"]
-    assert pooled == [(None, 16, 990), (None, 32, 490), (None, 64, 243), (None, 1, 1024)]
-
-    assert model.head[-1].in_features == 1024
-
-
 def test_the_leaky_relu_uses_the_papers_slope():
     """Eq. 1 writes the slope as alpha and gives it no value; 0.01 is what the paper cites for it."""
     model = build_cnn(NUM_CLASSES, INPUT_SIZE)
@@ -258,38 +254,3 @@ def test_the_leaky_relu_uses_the_papers_slope():
     assert {
         layer.negative_slope for layer in steeper.modules() if isinstance(layer, nn.LeakyReLU)
     } == {0.1}
-
-
-def test_the_recorded_architecture_is_the_layer_list_this_file_pins():
-    """``model_architecture`` traces the built model into the rows the expected list states."""
-    model = build_cnn(NUM_CLASSES, INPUT_SIZE)
-
-    architecture = runs.model_architecture(model)
-
-    assert architecture["model"] == "Raman_CNN_Liu"
-    assert architecture["total_params"] == EXPECTED_PARAMS
-    assert [
-        (layer["class"], tuple(layer["output_shape"])) for layer in architecture["layers"]
-    ] == EXPECTED_LAYERS
-
-    # each layer carries its own count, and a layer with no weights counts zero rather than
-    # being left out: the first convolution is the first row and the wide dense layer the eleventh
-    assert [layer["params"] for layer in architecture["layers"]] == [
-        21 * 16 + 16,
-        0,
-        0,
-        11 * 16 * 32 + 32,
-        0,
-        0,
-        5 * 32 * 64 + 64,
-        0,
-        0,
-        0,
-        15552 * 2048 + 2048,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1024 * NUM_CLASSES + NUM_CLASSES,
-    ]

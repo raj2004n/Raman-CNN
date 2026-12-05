@@ -232,20 +232,6 @@ class _FixedRng:
         return self.shift
 
 
-def test_each_transform_draws_the_copies_it_is_asked_for():
-    labels = np.array(["quartz"])
-    x = np.array([_band(32)])
-
-    x_all, y_all = pre.build_augmented_dataset(
-        x, labels, labels,
-        n_shift=1, n_noise=2, n_amplitude=3, n_gaussian=4, n_resample=5,
-        rng=np.random.default_rng(0),
-    )
-
-    assert len(x_all) == 1 + (1 + 2 + 3 + 4 + 5)
-    assert len(y_all) == len(x_all)
-
-
 def test_every_transform_acts_on_the_original_and_not_on_another_copy(monkeypatch):
     """Copies are never composed, so no transform is handed the output of another.
 

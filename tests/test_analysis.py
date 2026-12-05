@@ -130,7 +130,7 @@ def test_a_rejected_estimate_is_not_a_vote(monkeypatch, raw_cube):
     assert estimate.votes[2].rejected == "there was no PCA estimate to compare against"
 
 
-def test_a_rejection_leaves_the_other_methods_to_decide(monkeypatch, raw_cube, golden):
+def test_a_rejection_leaves_the_other_methods_to_decide(monkeypatch, raw_cube):
     """With one PCA estimate rejected, the methods that remain still answer.
 
     The rejected estimate is absent from the vote rather than present as a 1, so the
@@ -148,9 +148,6 @@ def test_a_rejection_leaves_the_other_methods_to_decide(monkeypatch, raw_cube, g
     monkeypatch.setattr(phase_number_est, "_n_by_hfc", lambda cube: np.array([3, 3, 3]))
 
     estimate = phase_number_est.estimate_phase_number(raw_cube)
-
-    golden.check("analysis.rejected_estimate.predicted_n", estimate.n)
-    golden.check("analysis.rejected_estimate.confidence", estimate.confidence)
 
     assert estimate.n == 3
     assert estimate.confidence == "moderate"
@@ -181,7 +178,7 @@ def test_the_bound_can_be_moved_by_a_caller(monkeypatch, raw_cube):
     assert estimate.confidence == "undetermined"
 
 
-def test_the_bound_seen_from_the_answer(monkeypatch, raw_cube, golden):
+def test_the_bound_seen_from_the_answer(monkeypatch, raw_cube):
     """The limit and one above it, through the whole rule rather than the check alone.
 
     On the generated fixture nothing reaches the bound, so both sides of it are stubbed
@@ -194,11 +191,9 @@ def test_the_bound_seen_from_the_answer(monkeypatch, raw_cube, golden):
 
     monkeypatch.setattr(phase_number_est, "_n_by_pca", lambda cube: (10, 3))
     kept = phase_number_est.estimate_phase_number(raw_cube)
-    golden.check("analysis.threshold.at_ten", kept.n)
 
     monkeypatch.setattr(phase_number_est, "_n_by_pca", lambda cube: (11, 3))
     rejected = phase_number_est.estimate_phase_number(raw_cube)
-    golden.check("analysis.threshold.above_ten", rejected.n)
 
     assert (kept.n, kept.confidence) == (10, "low")
     assert (rejected.n, rejected.confidence) == (3, "moderate")
