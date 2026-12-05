@@ -45,6 +45,7 @@ CLAUDE.md
 .claude/
 .codebase-memory/
 .lavish/
+run.desktop
 
 # --- Retired code ---
 legacy/
