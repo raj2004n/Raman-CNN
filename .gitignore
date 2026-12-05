@@ -16,6 +16,11 @@ artifacts/
 # --- Outputs (generated plots and figures) ---
 outputs/
 
+# --- Notebooks ---
+# Exploratory records rather than part of the framework. The .py scripts the tests
+# read were committed and stay tracked; what is newly written there is not.
+notebooks/
+
 # --- Maps (the user's own data) ---
 # The directory the interface opens maps from, and the one that the compose file bind
 # mounts at /data. It holds the user's spectra, so it is not part of the repository.
