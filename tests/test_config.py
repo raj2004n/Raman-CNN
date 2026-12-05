@@ -1,11 +1,3 @@
-"""The settings files, and the loader that turns one into a config object.
-
-The schema is a frozen dataclass in ``src/config.py`` and the values are YAML under
-``configs/``. These tests pin both halves: that the shipped files hold the values the
-framework is documented to run with, and that the loader reports a file it cannot read
-rather than quietly taking a default for a setting nobody wrote.
-"""
-
 from __future__ import annotations
 
 import pytest

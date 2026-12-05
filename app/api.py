@@ -1,5 +1,3 @@
-"""The JSON routes the screens call."""
-
 from __future__ import annotations
 
 import logging

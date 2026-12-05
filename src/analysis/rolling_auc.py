@@ -1,5 +1,3 @@
-"""The areas under a spectrum over a sliding window, for every position of that window."""
-
 import numpy as np
 
 

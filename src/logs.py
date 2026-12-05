@@ -1,5 +1,3 @@
-"""The package's logging setup and the stdout handler it installs."""
-
 from __future__ import annotations
 
 import logging

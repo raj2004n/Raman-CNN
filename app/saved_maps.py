@@ -1,5 +1,3 @@
-"""The saved-maps list and the operations that read and change it."""
-
 from __future__ import annotations
 
 import json

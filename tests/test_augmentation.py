@@ -1,11 +1,3 @@
-"""The five augmentation transforms, and what each one is allowed to do to a spectrum.
-
-The spectra here are built in the test rather than read from the archive, so the assertions
-say what a copy is without needing real data: a band in the middle for the transforms that
-disturb the whole axis, and a flat stretch beside a single band for the two that add noise,
-which is the case that tells the additive one apart from the proportional one.
-"""
-
 from __future__ import annotations
 
 import numpy as np

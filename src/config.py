@@ -1,5 +1,3 @@
-"""The dataclass schemas for the settings files under configs/, and their loaders."""
-
 import dataclasses
 from dataclasses import dataclass, fields
 from functools import lru_cache

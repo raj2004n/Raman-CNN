@@ -1,11 +1,3 @@
-"""The run record's digests: which files a run read, in which order.
-
-A reported accuracy is only defensible from the run that produced it, so the manifest
-carries a digest of the spectra the run read and a digest of the order it read them in.
-Both are computed over the files the loader actually walks, which is the folders the
-config names and the export pattern it selects, not the whole archive root.
-"""
-
 from __future__ import annotations
 
 import json

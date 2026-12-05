@@ -1,13 +1,3 @@
-"""What ``logs.configure`` installs, and what it deliberately leaves alone.
-
-The point of this module is that the package's report reaches a terminal when someone
-runs an entry point and stays out of the way when the package is imported. So these
-tests are about the handler: how many there are, where they write, and that a second call
-does not double them. Choosing stdout over the logging default is deliberate, since the
-command line prints its prompts to stdout and a report that arrived on stderr would not
-stay in order with them once the output is piped.
-"""
-
 from __future__ import annotations
 
 import io

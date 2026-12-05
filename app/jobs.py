@@ -1,5 +1,3 @@
-"""Starting one background job, watching it and stopping it."""
-
 from __future__ import annotations
 
 import json

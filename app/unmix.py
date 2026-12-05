@@ -1,5 +1,3 @@
-"""The unmixing a screen asks for, and what it runs with."""
-
 from __future__ import annotations
 
 import logging

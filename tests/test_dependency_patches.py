@@ -1,18 +1,3 @@
-"""The recorded dependency patches, and the tool that puts them on the dependencies.
-
-The patches exist because two of the dependencies are unmaintained and broken against a
-current numpy and scipy, in ways that stop the tool running at all. So the tests here are
-about the patch set as an artefact:
-
-* That a patch is read as the diff it is written as: the file it names, and the lines it
-  changes, context included.
-* That applying one to the file it was written for gives back the installed file
-  exactly, which is what says the recorded patch is the whole of the change.
-* That a patch is not applied to a file it was not written for, and not half applied.
-* That this environment carries them, since the suite cannot run without them. That test
-  is the one that fails on a fresh environment, and its message says what to run.
-"""
-
 from __future__ import annotations
 
 import shutil

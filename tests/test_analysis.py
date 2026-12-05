@@ -1,20 +1,3 @@
-"""Golden snapshots and behaviour tests for ``src/analysis/phase_number_est.py``.
-
-Three jobs here:
-
-* Pin the numbers the estimator produces, so splitting it into per-method reports
-  plus a combination rule can be shown to have preserved them.
-* Pin the rule itself, in the cases the fixture does not reach: a rejected estimate,
-  a missing estimate, and the bounds. The rule changed on purpose, so its tests
-  state what the new behaviour is rather than recording the old one.
-* Pin where the bounds live, since they are fields on ``EstimatorConfig`` now and a
-  change to a value in ``configs/unmix.yaml`` is a change to what every run decides.
-
-The method values are read by calling the private helpers directly rather than by
-parsing the report, and the module's report goes through ``logging``, which is silent
-unless a caller configures it, so a run of this file stays readable on its own.
-"""
-
 from __future__ import annotations
 
 from dataclasses import fields, replace

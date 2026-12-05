@@ -1,5 +1,3 @@
-"""What the prediction screen needs around the model rather than from it."""
-
 from __future__ import annotations
 
 import json

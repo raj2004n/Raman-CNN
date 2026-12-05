@@ -1,17 +1,3 @@
-"""The band and the spectra the heatmap screen draws from.
-
-The payload is checked against the matplotlib viewer's own function rather than against
-a second implementation of the same arithmetic. ``query_rolling_auc`` is what the viewer
-has always used to turn a width in cm⁻¹ into a number of bands, so computing the expected
-band with it is the check that the browser and the viewer agree, which is the reason the
-serving layer calls it instead of reimplementing it.
-
-Most of these tests load a map by calling the worker in this process. That is the same
-code the child process runs, without also spending a process and a poll on reading a four
-by four grid. The paths that are about the runner rather than about the frame go through
-the server in :mod:`tests.test_web_session`.
-"""
-
 from __future__ import annotations
 
 import json

@@ -1,15 +1,3 @@
-"""The list of maps the interface has opened before.
-
-An entry is a label, a path relative to the map root and the grid the map was read with,
-so the list points at a map rather than holding a copy of one. What that costs is that
-renaming a path and deleting an entry reach the disk, and most of these tests are about
-the two guards that keep them inside the user's own maps: a stored path is resolved under
-the root before it is used, and a folder name has to be one path component.
-
-The root is named through the environment here, as a container names it, so the tests do
-not depend on where the checkout keeps its own ``data``.
-"""
-
 from __future__ import annotations
 
 import json

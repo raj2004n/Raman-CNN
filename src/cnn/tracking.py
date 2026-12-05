@@ -1,5 +1,3 @@
-"""An optional MLflow mirror of a training run, alongside its run directory."""
-
 from __future__ import annotations
 
 import logging

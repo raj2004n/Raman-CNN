@@ -1,11 +1,3 @@
-"""The optional MLflow mirror, driven through a stand-in for the mlflow module.
-
-The dev environment has no mlflow installed, which is the arrangement the tracking extra
-exists for, so the tests here inject a fake through the module's single import hook. That
-keeps the whole file hermetic and lets both the tracked and the untracked path be pinned
-without a server or a running experiment.
-"""
-
 from __future__ import annotations
 
 import json

@@ -1,12 +1,3 @@
-"""Golden snapshots for the data layer: ``src/data/grid.py`` and ``src/data/loader.py``.
-
-These pin the numbers the loaders produce today, so a later change to file
-discovery, traversal order, or the shape of what a load returns can be shown to
-have preserved them. The fixture is 4x4 with three phases laid out by
-``(row + col) % 3``, which makes the traversal order a meaningful claim rather
-than a coincidence.
-"""
-
 from __future__ import annotations
 
 import numpy as np

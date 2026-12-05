@@ -1,14 +1,3 @@
-"""The saved-map routes the Data screen calls.
-
-Every change answers with the whole list rather than with an acknowledgement, so the
-screen redraws from one response and what it shows is what the file holds. That is what
-these tests check: the answer is the list, and the disk agrees with it.
-
-One test goes the whole way and loads a map through the server, because the entry is
-written by the watcher thread that publishes a finished read and nothing else covers
-that the two halves meet.
-"""
-
 from __future__ import annotations
 
 import time

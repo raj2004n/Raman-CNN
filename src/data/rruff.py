@@ -1,5 +1,3 @@
-"""Reads the archive's exported spectra, and the set one training run keeps."""
-
 from __future__ import annotations
 
 import io

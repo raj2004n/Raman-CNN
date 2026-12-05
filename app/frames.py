@@ -1,5 +1,3 @@
-"""What the heatmap draws, worked out from the session already in memory."""
-
 from __future__ import annotations
 
 import logging

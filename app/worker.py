@@ -1,5 +1,3 @@
-"""One job, run in its own process."""
-
 from __future__ import annotations
 
 import json

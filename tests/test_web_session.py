@@ -1,14 +1,3 @@
-"""The session the interface holds, and the job that reads it.
-
-The read is exercised twice over: once by running the worker in this process, where
-the state it writes can be read straight back, and once through the server, where a
-child process is started and polled. The second is the path a person takes and is
-the slower of the two, so it appears once rather than in every case here.
-
-Every test points the artifacts directory at a temporary directory, so a test run
-leaves the checkout's own ``artifacts/`` alone.
-"""
-
 from __future__ import annotations
 
 import json
@@ -227,7 +216,12 @@ def test_a_job_naming_no_known_kind_is_refused(tmp_path):
 
 
 def test_loading_a_map_over_the_server_makes_it_the_session(client, grid_dir):
-    """The whole path: asked for over HTTP, read in a child, then reported back."""
+    """The whole path: asked for over HTTP, read in a child, then reported back.
+
+    The read is exercised twice over in this suite: the other tests run the worker in
+    this process, and this is the only test that goes through the server, the path a
+    person takes, so the slower form appears once rather than in every case.
+    """
     response = client.post("/api/map", json={
         "path": str(grid_dir), "rows": synthetic.ROWS, "cols": synthetic.COLS,
     })

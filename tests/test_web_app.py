@@ -1,12 +1,3 @@
-"""The shell the four screens are served from.
-
-These cover the serving layer and nothing about the analysis: that each screen URL
-answers with the one page, that the root points at the first screen, and that the
-browser's own files are reachable at the paths the page asks for. A screen that
-answers 404 here would fail in a browser as a blank tab, which is the failure worth
-catching before anything is drawn into it.
-"""
-
 from __future__ import annotations
 
 from app.main import SCREENS

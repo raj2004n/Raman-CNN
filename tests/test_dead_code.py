@@ -1,15 +1,3 @@
-"""Guards that the retired code stays retired.
-
-Two earlier models, a batch-time data generator, a comparison plot and a
-rolling-window loader were removed from ``src/``, and the interactive command
-line and two of the three viewers it called were retired once the browser
-covered the same analyses. Nothing imported the removed code, but a name can
-come back by accident (a copy-paste, a merge), and a dead function that is
-silently reachable again is how the same code gets maintained twice. These
-checks read the parsed tree rather than the text, so a mention inside a docstring
-or a comment does not count as a use.
-"""
-
 import ast
 from pathlib import Path
 

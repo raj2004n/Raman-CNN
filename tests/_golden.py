@@ -1,13 +1,3 @@
-"""Golden-snapshot plumbing.
-
-A snapshot records the numbers the current code produces, so a later change can be
-shown to have preserved them. Each value is stored as a small fingerprint rather
-than the raw array: shape plus sum/min/max rounded to six decimals. That is stable
-across machines and BLAS builds, and when a test fails the recorded and current
-fingerprints print side by side, so the failure says *what* moved rather than just
-that something did.
-"""
-
 from __future__ import annotations
 
 import json

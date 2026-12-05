@@ -1,5 +1,3 @@
-"""The training curves, the scores a run was measured at, and what it scored per class."""
-
 from __future__ import annotations
 
 import logging

@@ -1,5 +1,3 @@
-"""One directory per training run, and the manifest that describes it."""
-
 from __future__ import annotations
 
 import hashlib

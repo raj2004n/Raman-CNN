@@ -1,10 +1,3 @@
-"""What a run reports about its held-out spectra beyond one accuracy.
-
-The numbers here are hand-built probability rows rather than a fitted model's, so each
-assertion says what a score means: which spectra a top-k accuracy counts, what margin the
-confidence gap is, and how several folds' reports become the one the run reports.
-"""
-
 from __future__ import annotations
 
 import numpy as np

@@ -1,13 +1,3 @@
-"""The declared dependencies, the recorded ones, and what the code actually imports.
-
-``pyproject.toml`` is the list a person reads and ``pip`` resolves; ``runs.
-RECORDED_PACKAGES`` is the list a trained run writes into its own record. The two mean
-the same thing, so they are asserted equal here rather than left to drift apart, and a
-third check reads the package's syntax tree to confirm nothing is imported that neither
-of them declares. A dependency that is used but undeclared is the failure this guards:
-it works on the machine it was written on and fails on a fresh install.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -98,7 +88,8 @@ def test_the_declared_dependencies_are_the_recorded_ones():
 
 
 def test_every_distribution_the_code_imports_is_declared():
-    """The check F13 exists for: a 90-line freeze cannot say what is actually used."""
+    """The failure this check exists for: a dependency that is imported but undeclared
+    works on the machine it was written on and fails on a fresh install."""
     undeclared = sorted(_imported_distributions(REPO_ROOT) - _allowed_dependencies())
 
     assert undeclared == [], (

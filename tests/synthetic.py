@@ -1,13 +1,3 @@
-"""Synthetic data generator for the test suite.
-
-Writes a grid of ``.txt`` files in the format the loaders expect: two tab-separated
-columns (Raman shift, intensity) with no header, named ``FullGrid[n](-x, -y, -z).txt``.
-
-Nothing here is read from real data. The cube holds three known phases - each a sum
-of Gaussians at fixed Raman shifts - laid out across the grid, so the phase
-estimator has a defensible right answer to be wrong about.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path

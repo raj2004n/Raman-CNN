@@ -1,5 +1,3 @@
-"""The HTTP surface of the browser interface."""
-
 from __future__ import annotations
 
 import logging

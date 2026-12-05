@@ -1,27 +1,3 @@
-"""Puts the patches recorded in ``patches/`` onto the installed dependencies.
-
-Two of the packages this project depends on are no longer maintained and are broken
-against a current numpy and scipy, in ways that stop the tool running at all, and
-neither has a release to move to. The lines that have to change are kept as unified
-diffs in ``patches/``, which is the record of what the environment needs and why, and
-this puts them onto the installed copy::
-
-    python -m scripts.apply_dependency_patches
-
-Running it again is safe. A patch that is already in place is reported and not
-reapplied, and a patch whose lines are not in the installed file is reported and left
-alone rather than forced, since that means the file is not the version the patch was
-written for. ``--check`` reports what it would do and writes nothing.
-
-The files are read and written as bytes, so the line endings of a file are left exactly
-as they are. That matters here: pysptools' files end their lines the Windows way, and
-reading one as text and writing it back would rewrite every line of the file as a side
-effect of changing three of them.
-
-The report is printed rather than logged, for the same reason the command line's
-prompts are printed: it is the output of the command, and nothing else reads it.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -184,7 +160,11 @@ def already_applied(content: bytes, hunks: tuple[Hunk, ...]) -> bool:
 
 
 def apply_hunks(content: bytes, hunks: tuple[Hunk, ...]) -> tuple[bytes, Hunk | None]:
-    """Applies every hunk to a file's content.
+    """Applies every hunk to a file's content, handled as bytes throughout.
+
+    The line endings of the target file are left exactly as they were: pysptools' files
+    end their lines the Windows way, and reading one as text and writing it back would
+    rewrite every line of it as a side effect of changing three.
 
     Args:
         content (bytes): The file as it stands.

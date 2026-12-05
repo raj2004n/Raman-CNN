@@ -1,11 +1,3 @@
-"""Importing the training module must not train, and a run must follow its config.
-
-The module used to be a script: four wildcard imports, a hardcoded dataset path and a
-hardcoded wavenumber range, all at module level, so importing it started a training run
-and nothing about it could be reused or tested. These tests pin both halves of the fix,
-using a dataset path and a wavenumber range that are deliberately not the defaults.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -65,7 +57,8 @@ def test_importing_the_module_does_not_train_anything(monkeypatch):
     """Re-executes the module body with the dataset loader and argparse booby-trapped.
 
     A reload runs everything at module level, so if any of it reached for the data or
-    built a parser, this raises instead of starting a job.
+    built a parser, this raises instead of starting a job. Importing it used to start a
+    training run, which is what left the flow impossible to reuse or to test.
     """
     def explosion(*args, **kwargs):
         raise AssertionError("importing the training module started work at module level")
@@ -600,6 +593,12 @@ def test_the_unmoved_row_repeats_the_run_s_own_score(training):
 
 def test_one_seeded_generator_carries_the_whole_data_side(training):
     """The folds and the augmentation draw from the same generator, built from the config.
+
+    Every draw of a run outside the initial weights comes from this one stream: the deal
+    of the folds, the watched slice, the shift, the proportional and additive noise, the
+    background the noise rides on, the points and order of every resampling, and the
+    mixing coefficient of every combination, which is what makes the run repeatable from
+    the seed the config names.
 
     Two generators seeded the same way would give the same numbers here, but the run would
     then be dealing the folds and augmenting from separate streams while the record named one

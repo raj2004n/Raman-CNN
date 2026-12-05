@@ -1,5 +1,3 @@
-"""Where the project reads and writes files on disk."""
-
 import os
 from pathlib import Path
 

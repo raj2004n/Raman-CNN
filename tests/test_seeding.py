@@ -1,17 +1,3 @@
-"""What a training run's seed decides, and that nothing else decides it.
-
-A run draws in many places: how the spectra are dealt into folds, which spectra of a fold's
-training part the fit watches, the shift, the proportional noise, the background, the
-additive noise, the points and interpolation order of every resampling, the mixing
-coefficient of every combination, and the network's initial weights. Everything but the
-weights is drawn from a generator built from the run's seed, so it is repeatable and can be
-tested by giving the same seed twice; the weights come from the framework's own global
-state, so ``train`` seeds that too.
-
-The last test is the one that keeps this true: it reads the package's syntax tree and
-fails if any module reaches for the global generator again.
-"""
-
 from __future__ import annotations
 
 import ast

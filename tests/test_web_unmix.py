@@ -1,16 +1,3 @@
-"""The unmixing the browser asks for.
-
-The decomposition is checked against the command line's own path rather than against a
-second reading of the same arithmetic. ``show_spectra_ext_viewer`` is what the command
-line has always run, so decomposing the fixture cube twice, once through it and once
-through the browser's code, is what says the two unmix the same way. It is also why the
-browser's code calls the framework's NMF with ``NmfConfig`` rather than building one.
-
-Most of these run the unmix job in this process, which is the same code the child process
-runs without spending a process and a poll on a four by four grid. The paths that are
-about the route, the runner and the figures going back to the page go through the server.
-"""
-
 from __future__ import annotations
 
 import json

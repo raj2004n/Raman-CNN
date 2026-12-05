@@ -1,5 +1,3 @@
-"""Figures drawn on the server and written out as PNG files."""
-
 from __future__ import annotations
 
 import logging

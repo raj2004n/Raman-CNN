@@ -1,21 +1,3 @@
-"""Records the state of the notebook scripts under ``notebooks/`` as it is today.
-
-These scripts carry a second, older copy of the data layer in
-``notebooks/raman_helper.py``. That duplication is knowingly being left in place:
-the notebooks are exploratory records rather than part of the framework, and the
-decision was to change nothing about them. This file exists so that decision is
-recorded rather than silent.
-
-It matters because the framework's data layer is being changed underneath them.
-The notebooks import neither ``src/data/grid.py`` nor ``src/data/loader.py``, so
-they cannot move with it. These tests record today's state, which means that if a
-notebook genuinely breaks, a test says so instead of a user.
-
-Nothing here asserts that the notebooks work. Most of them do not: they are a
-duplicate of a layer that has since moved on, and one of them cannot run at all.
-That is the recorded position, not an oversight.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -38,6 +20,14 @@ HELPER_CONSUMERS = (
 
 
 def test_the_duplicate_data_layer_still_exists(golden):
+    """The notebooks' own data layer is deliberately left in place, brokenness and all.
+
+    The notebooks are exploratory records rather than part of the framework, so nothing
+    here asserts that they work: most of them do not, they are a duplicate of a layer
+    that has since moved on, and one of them cannot run at all. This file records that
+    position rather than leaving it silent, since deleting the helper would reverse the
+    decision.
+    """
     golden.check("notebooks.helper_exists", HELPER.exists())
     golden.check("notebooks.helper_line_count", len(HELPER.read_text().splitlines()))
 

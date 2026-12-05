@@ -1,9 +1,3 @@
-"""Reading the archive exports, and the set a run keeps.
-
-The fixtures are written here rather than taken from the archive, so the tests say what
-an export looks like and what the screen does to it without needing the real data.
-"""
-
 from __future__ import annotations
 
 import numpy as np

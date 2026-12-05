@@ -1,12 +1,3 @@
-"""Where generated files are written.
-
-The figures used to be saved to bare file names like ``training_results.png``, which
-matplotlib resolves against the current working directory, so running a script from
-anywhere but the repository root scattered the outputs. These tests pin the two halves
-of the fix: the helper resolves against the repository root, and no call site hands
-matplotlib a bare name again.
-"""
-
 from __future__ import annotations
 
 import ast

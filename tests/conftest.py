@@ -1,14 +1,3 @@
-"""Shared fixtures and the snapshot store.
-
-Run ``pytest`` to compare against the recorded snapshots, or
-``pytest --update-golden`` to re-record them. Re-recording is a deliberate act: if a
-snapshot moves during a change that claims to preserve behaviour, that is the
-finding, not an inconvenience.
-
-The fixture grid is generated into a temporary directory on every run and is never
-committed, so no real data is needed to run the suite.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -118,6 +107,12 @@ def isolated_artifacts(monkeypatch, tmp_path) -> Path:
 
 @pytest.fixture(scope="session")
 def golden(request):
+    """Compare per check; re-recording a moved snapshot is a deliberate act.
+
+    If a snapshot moves during a change that claims to preserve behaviour, that is the
+    finding, not an inconvenience: ``pytest`` compares and ``pytest --update-golden``
+    re-records.
+    """
     store = SnapshotStore(_golden.load_snapshots(), request.config.getoption("--update-golden"))
     yield store
 

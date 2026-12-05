@@ -1,21 +1,3 @@
-"""The convolutional model is built from a config, whose shipped values are the paper's.
-
-The settings used to be literals in the middle of the model builder, so a caller could not
-change the architecture and nothing recorded what a trained model had actually been built
-with. They come from ``CnnConfig`` now, with the shipped values in ``configs/train.yaml``.
-The layer list and the parameter count below are the model as it is built now, which is what
-makes a change to it reviewable: the record has to move with the maths.
-
-``build_cnn`` is the only builder left. It follows the paper, which adopts Liu et al.'s
-network with one stated change, the removal of its Batch Normalization layers, so the model
-carries none of them: each convolutional block runs conv, LeakyReLU and pool, and the wide
-dense layer's tanh is followed by a pool rather than by a normalisation.
-
-The shapes are read off the record a run writes, which is traced from a built model rather
-than declared, so these assertions are about the network that was built as well as about the
-network that was described.
-"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -33,7 +15,9 @@ INPUT_SIZE = 2000
 
 # Recorded from the model as it is built now: the three convolutional blocks at the paper's
 # kernels and filter counts, then a flatten, the wide dense layer with a tanh on it, a pool
-# over that layer's output, the dropout, and the classifier. Only the layer type and the shape
+# over that layer's output, the dropout, and the classifier. The paper adopts Liu et al.'s
+# network with one stated change, the removal of its Batch Normalization layers, so no row
+# names one. Only the layer type and the shape
 # are pinned, not the name: a name is the layer's path in the chain, which says where the layer
 # sits rather than what it is, and the type and shape say that already.
 #

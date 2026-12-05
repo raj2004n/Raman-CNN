@@ -1,5 +1,3 @@
-"""The paper's network, with its builder, optimiser and device helper."""
-
 from __future__ import annotations
 
 import math

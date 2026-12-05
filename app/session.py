@@ -1,5 +1,3 @@
-"""The one map the interface holds, as files on disk."""
-
 from __future__ import annotations
 
 import json

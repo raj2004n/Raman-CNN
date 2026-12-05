@@ -1,5 +1,3 @@
-"""Starts the browser interface on this machine."""
-
 from __future__ import annotations
 
 import uvicorn

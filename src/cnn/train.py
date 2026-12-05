@@ -1,5 +1,3 @@
-"""The training flow and the command line entry point that starts a run."""
-
 import argparse
 import logging
 import time

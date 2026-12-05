@@ -1,13 +1,3 @@
-"""The unmixing viewer's four jobs: forward its settings, know what "estimate it"
-means, stop when there is no count to decompose with, and give the plot its own colours.
-
-The settings used to be an inline dictionary in the viewer, which meant a caller could
-not choose a solver, an iteration cap or a seed, and could not see what a run had used.
-They come from ``NmfConfig`` now. These tests call the viewer with the decomposition and
-the plotting replaced, so they check what the viewer asks for without running an
-unmixing or opening a window.
-"""
-
 from __future__ import annotations
 
 import logging
